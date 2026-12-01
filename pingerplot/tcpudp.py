@@ -101,16 +101,18 @@ def is_admin() -> bool:
 
 def local_ip_for(dest_ip: str) -> str:
     """The source IP the OS would use to reach ``dest_ip`` (for binding the
-    capture socket to the right interface)."""
+    capture socket to the right interface).
+
+    Raises OSError when the stack has no route there. It used to answer
+    "0.0.0.0", and a capture bound to that is bound to no interface, which
+    SIO_RCVALL refuses: the target stopped saying it needed Administrator,
+    even in a copy already running as one."""
+    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
-        s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-        try:
-            s.connect((dest_ip, 9))
-            return s.getsockname()[0]
-        finally:
-            s.close()
-    except OSError:
-        return "0.0.0.0"
+        s.connect((dest_ip, 9))
+        return s.getsockname()[0]
+    finally:
+        s.close()
 
 
 def source_problem(source_ip: str) -> Optional[str]:

@@ -872,7 +872,20 @@ class Monitor:
                     if gen == self._generation:
                         self.running = False
                     return
-            self._local_ip = self.source_ip or tcpudp.local_ip_for(self.target_ip)
+            try:
+                self._local_ip = self.source_ip or tcpudp.local_ip_for(self.target_ip)
+            except OSError as exc:
+                # No route: cable out, Wi-Fi down, or signed in before the
+                # network was up. Said as such, because every mode otherwise
+                # blamed something else (see the source check above). The
+                # headless runner restarts a stopped target by itself.
+                why = (f"No route to {self.target_ip} from this computer "
+                       f"({exc.strerror or exc}). Check the network connection.")
+                self._log_event("warn", why)
+                self._set_status(why, gen)
+                if gen == self._generation:
+                    self.running = False
+                return
             needs_capture = self.packet_type != "icmp" and not (
                 self.final_hop_only and self.packet_type == "tcp"
             )

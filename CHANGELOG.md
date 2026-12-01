@@ -4,6 +4,16 @@ All notable changes to PingerPlot are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- A target started while the computer had no route to it (cable out, Wi-Fi
+  down, or signed in before the network was up) now stops saying there is no
+  route. A TCP or UDP target said it needed Administrator, and offered to
+  restart elevated, even in a copy already running as administrator; an ICMP
+  target said the destination might block ICMP.
+
 ## [1.7.0] — 2026-11-20
 
 An error log, alerts that say where the trouble is, trouble several targets
