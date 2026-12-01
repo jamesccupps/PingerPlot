@@ -121,10 +121,17 @@ def source_problem(source_ip: str) -> Optional[str]:
     Binding a throwaway UDP socket asks the stack the real question -- "is
     this an address I hold?" -- without sending anything, and fails the same
     way for a malformed string.
+
+    The bind succeeds for 0.0.0.0, which is every address rather than one:
+    it pins no interface, and a TCP/UDP capture bound to it is refused (the
+    same wrong "needs Administrator" as having no route), so it is turned
+    away here too.
     """
     s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     try:
         s.bind((source_ip, 0))
+        if s.getsockname()[0] == "0.0.0.0":
+            return "it stands for any address, not one"
     except (OSError, OverflowError, TypeError) as exc:
         return str(exc)
     finally:

@@ -13,6 +13,10 @@ All notable changes to PingerPlot are recorded here. The format follows
   route. A TCP or UDP target said it needed Administrator, and offered to
   restart elevated, even in a copy already running as administrator; an ICMP
   target said the destination might block ICMP.
+- A source address of `0.0.0.0` is refused at start, with a note to leave the
+  field blank instead. It stands for any address, so it pinned no interface,
+  and a TCP or UDP target given it said it needed Administrator. In ICMP mode
+  it had worked as if the field were blank.
 
 ## [1.7.0] — 2026-11-20
 

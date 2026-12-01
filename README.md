@@ -247,7 +247,8 @@ effort. The low two bits of the ToS byte are ECN and are never touched.
 > weaker claim.
 
 **Source address** (Settings → Probing) pins the outgoing interface on a multi-homed PC, to ask what a path looks
-like *from a particular VLAN*. An address the PC doesn't have is refused at start, in every mode, and one that
+like *from a particular VLAN*. An address the PC doesn't have is refused at start, in every mode (so is `0.0.0.0`,
+which pins nothing: leave the field blank to let the system choose), and one that
 disappears mid-run makes each probe report `ERROR_INVALID_NETNAME` rather than silently falling back to the default
 route. A silent fallback is the dangerous outcome: the numbers look fine and describe a path you didn't ask about.
 

@@ -43,6 +43,25 @@ def test_source_problem_names_an_address_this_machine_does_not_hold():
     assert tcpudp.source_problem("not-an-address")
 
 
+def test_source_problem_refuses_the_any_address():
+    # The bind succeeds for it, but it pins no interface, and a TCP/UDP
+    # capture bound to it is refused with the wrong "needs Administrator".
+    assert "any address" in tcpudp.source_problem("0.0.0.0")
+
+
+@pytest.mark.parametrize("mode", ["icmp", "tcp", "udp"])
+def test_monitor_refuses_the_any_address_as_a_source(mode):
+    m = Monitor()
+    m.start("127.0.0.1", interval=0.3, timeout_ms=400, packet_type=mode,
+            final_hop_only=(mode != "udp"), source_ip="0.0.0.0")
+    try:
+        assert _wait(lambda: not m.running), m.status
+        assert "Source IP 0.0.0.0" in m.status and "any address" in m.status, m.status
+        assert "Administrator" not in m.status and not m.needs_admin
+    finally:
+        m.shutdown()
+
+
 def test_a_strict_tcp_probe_from_a_foreign_source_does_not_fall_back():
     svc = LoopbackService()
     try:
