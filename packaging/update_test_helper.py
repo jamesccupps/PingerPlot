@@ -17,7 +17,8 @@ PingerPlot to this build for real.
         window does when Install is clicked: check RELEASE_DIR, download,
         verify, apply. Then end OLD_PID, the old copy that is running, as the
         app ends itself after apply. KIND and APP_DIR are what the frozen old
-        copy would find for itself; PUBLIC_KEY stands in for the one built
+        copy would find for itself (APP_DIR\\PingerPlot.exe is its
+        sys.executable); PUBLIC_KEY stands in for the one built
         into it. The copy the update starts finds its settings in DATA_DIR
         (installed) or beside it (portable).
 
@@ -108,6 +109,12 @@ def drive(old_source, release_dir, kind, app_dir, old_pid, public_key, data_dir=
     updater.UPDATE_PUBLIC_KEY = public_key
     updater.install_kind = lambda: kind
     updater.program_dir = lambda: Path(app_dir)
+    # This process stands in for the old copy's PingerPlot.exe, where the
+    # window runs apply() itself. From 1.7.0 apply() refuses while another
+    # PingerPlot program runs from the folder, and it tells "another" from
+    # itself by sys.executable: left as python.exe, the running old copy
+    # counted as another, and 1.7.0 refused to update in this test.
+    sys.executable = str(Path(app_dir) / "PingerPlot.exe")
     u = updater.check(source=release_dir)
     if u is None:
         raise SystemExit(f"the {__version__} updater found nothing newer in {release_dir}")
