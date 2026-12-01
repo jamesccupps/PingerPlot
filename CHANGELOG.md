@@ -4,6 +4,18 @@ All notable changes to PingerPlot are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **A copy started through a junction refused its own update**, saying
+  PingerPlot.exe was running from its folder and couldn't be replaced. Scoop
+  starts PingerPlot through its `current` junction, and an 8.3 short name or a
+  subst drive differ the same way. The check added in 1.7.0 compared this
+  copy's path unresolved with the program folder resolved, so the copy found
+  its own exe running. Copies on 1.7.0 still run the old check: a Scoop copy
+  updates with `scoop update pingerplot`.
+
 ## [1.7.1] — 2026-12-01
 
 Two start-up messages that blamed the wrong thing.

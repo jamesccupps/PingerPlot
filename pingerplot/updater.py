@@ -340,11 +340,15 @@ def running_from(folder: Path) -> list:
     elevated one). Nothing is written."""
     if sys.platform != "win32":
         return []
-    me = os.path.normcase(os.path.abspath(sys.executable))
+    # Both sides resolved, as program_dir() is: Scoop starts this copy through
+    # its "current" junction, and an 8.3 name or a subst drive differ the same
+    # way. Compared unresolved, this copy found its own exe "running" and
+    # refused every update.
+    me = os.path.normcase(str(Path(sys.executable).resolve()))
     busy = []
     for name in (GUI_EXE, HEADLESS_EXE):
         exe = Path(folder) / name
-        if not exe.is_file() or os.path.normcase(os.path.abspath(exe)) == me:
+        if not exe.is_file() or os.path.normcase(str(exe.resolve())) == me:
             continue
         try:
             with open(exe, "r+b"):
