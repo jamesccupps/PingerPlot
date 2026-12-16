@@ -92,7 +92,38 @@ def _refused_by(responder: str) -> PingResult:
     return PingResult(IP_DEST_HOST_UNREACHABLE, None, responder, False)
 
 
-def _tcp_reach(err: int, rtt: float, dest_ip: str) -> PingResult:
+# struct tcp_info (linux/tcp.h): eight one-byte fields, then 32-bit ones;
+# tcpi_total_retrans is the 24th of those. Stable since Linux 2.6.
+_TCPI_TOTAL_RETRANS = 8 + 23 * 4
+_TCP_INFO = getattr(socket, "TCP_INFO", 11)
+
+
+def _total_retrans(info: bytes) -> int:
+    """tcpi_total_retrans from a Linux TCP_INFO buffer (0 if it's short)."""
+    end = _TCPI_TOTAL_RETRANS + 4
+    return int.from_bytes(info[_TCPI_TOTAL_RETRANS:end], sys.byteorder) if len(info) >= end else 0
+
+
+def _syn_resent(sock: Optional[socket.socket]) -> bool:
+    """Linux: whether the kernel had to resend this connection's SYN.
+
+    Linux can't be told to send one SYN only (TCP_SYNCNT is at least 1), and
+    it resends an unanswered one after its 1 s initial timeout. A handshake
+    completed on the resent SYN would be timed from the first, path loss
+    reading as ~1,000 ms samples, so it counts as what it is: the probe's
+    SYN went unanswered. (Windows sends one SYN only; see _one_syn.) A SYN
+    answered after more than 1 s is counted the same way; on a path that
+    slow the probe is as good as lost."""
+    if sock is None or not sys.platform.startswith("linux"):
+        return False
+    try:
+        return _total_retrans(sock.getsockopt(socket.IPPROTO_TCP, _TCP_INFO, 104)) > 0
+    except OSError:
+        return False
+
+
+def _tcp_reach(err: int, rtt: float, dest_ip: str,
+               sock: Optional[socket.socket] = None) -> PingResult:
     """Classify a TCP probe socket's SO_ERROR. A clean result (connected, or
     refused = port closed) proves the destination answered; anything else is no
     usable reply. Always returns a definite result, so a probed TTL is never
@@ -102,8 +133,13 @@ def _tcp_reach(err: int, rtt: float, dest_ip: str) -> PingResult:
     the check failed. Without :func:`_one_syn`, Windows hands the socket the
     RST only after it has finished resending the SYN, about 2 s, and that
     was once reported as a connection: "the service is down, the box is
-    fine" read as 0% loss and a 2,030 ms latency."""
+    fine" read as 0% loss and a 2,030 ms latency.
+
+    ``sock`` is the probe's socket, to ask whether its SYN had to be resent
+    (:func:`_syn_resent`)."""
     if err == 0:
+        if _syn_resent(sock):
+            return PingResult(IP_REQ_TIMED_OUT, None, None, False)
         return PingResult(IP_SUCCESS, rtt, dest_ip, True)
     if err in _CLEAN_REACH_ERRORS:
         return PingResult(TCP_REFUSED, None, dest_ip, True)
@@ -389,7 +425,7 @@ def probe(
                     break
             if mode == "tcp" and (w or x):
                 err = probe_sock.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
-                result = _tcp_reach(err, (time.perf_counter() - start) * 1000.0, dest_ip)
+                result = _tcp_reach(err, (time.perf_counter() - start) * 1000.0, dest_ip, probe_sock)
                 break
         return result
     finally:
@@ -548,7 +584,7 @@ def probe_path(
                     s = senders[ttl][0]
                     if s in w or s in x:
                         err = s.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
-                        settle(ttl, _tcp_reach(err, (now - senders[ttl][1]) * 1000.0, dest_ip))
+                        settle(ttl, _tcp_reach(err, (now - senders[ttl][1]) * 1000.0, dest_ip, s))
         for ttl in pending:
             results[ttl] = PingResult(IP_REQ_TIMED_OUT, None, None, False)
         return results
