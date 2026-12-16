@@ -286,6 +286,9 @@ class SettingsPage(ScrollFrame):
         setting_row(card, look, "Theme", "", theme_control, first=True)
         setting_row(card, look, "Resume targets when the app starts",
                     "Each with the settings it was running with.", _switch(app.resume_var))
+        setting_row(card, look, "Alerting targets first",
+                    "A target that's alerting moves to the top of the list until it clears. "
+                    "The others keep their order.", _switch(app.alerting_first_var))
         setting_row(card, look, "Look up where routers are",
                     "Each public router's location and network owner, from ipwho.is, for the hop "
                     "table, Details, History and the map. Only hop addresses are sent, the "

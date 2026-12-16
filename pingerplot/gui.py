@@ -253,6 +253,7 @@ class App:
         self._events_day = None                      # the day the Events list's times were written
         self._events_dated = False                   # its Time column is wide enough for a date
         self._cards: Dict[str, TargetCard] = {}
+        self._card_order: List[str] = []             # the cards top to bottom, as shown
         self._stop_all_took: Dict[str, bool] = {}    # what Stop all stopped: name -> was paused
         self._all_buttons = None                     # (Start all shown, Stop all shown)
         self._settings = settings.load()             # persisted UI/engine/alert state
@@ -279,6 +280,7 @@ class App:
         self.keep_tray_var = tk.BooleanVar(value=True)  # closing hides to the tray
         self.notify_var = tk.BooleanVar(value=True)     # a notification per alert
         self.lookup_var = tk.BooleanVar(value=True)     # look up where routers are
+        self.alerting_first_var = tk.BooleanVar(value=True)   # alerting targets top the list
         # Start at sign-in: the Run key on Windows, an XDG autostart entry on
         # Linux (same set_autostart/autostart_enabled names in both modules).
         self._autostart = winplatform if winplatform.IS_WINDOWS else (xdg if xdg.IS_LINUX else None)
@@ -329,7 +331,8 @@ class App:
         # WM_SAVE_YOURSELF), straight away.
         self._save_job = None
         for var in [*self.defaults.vars.values(), self.theme_var, self.resume_var,
-                    self.keep_tray_var, self.notify_var, self.updates.auto_var]:
+                    self.keep_tray_var, self.notify_var, self.alerting_first_var,
+                    self.updates.auto_var]:
             var.trace_add("write", lambda *_a: self._save_soon())
         for var in self.recording.vars.values():
             var.trace_add("write", lambda *_a: (self._save_soon(), self._apply_recording_soon()))
@@ -1218,7 +1221,7 @@ class App:
     def _step_card(self, name: str, delta: int) -> None:
         """Up or Down in the target list: select the card above or below and
         keep the keyboard on it."""
-        names = list(self._cards)
+        names = [n for n in self._card_order if n in self._cards]   # as shown: alerting first
         if name not in names:
             return
         nxt = names[max(0, min(len(names) - 1, names.index(name) + delta))]
@@ -1463,7 +1466,8 @@ class App:
         s = self._settings
         self.defaults.load_settings(s)
         for var, key in ((self.resume_var, "resume_on_launch"), (self.keep_tray_var, "keep_in_tray"),
-                         (self.notify_var, "notify"), (self.lookup_var, "lookup_hops")):
+                         (self.notify_var, "notify"), (self.lookup_var, "lookup_hops"),
+                         (self.alerting_first_var, "alerting_first")):
             if isinstance(s.get(key), bool):
                 var.set(s[key])
         self.updates.load(s)
@@ -1475,6 +1479,7 @@ class App:
                 "keep_in_tray": bool(self.keep_tray_var.get()),
                 "notify": bool(self.notify_var.get()),
                 "lookup_hops": bool(self.lookup_var.get()),
+                "alerting_first": bool(self.alerting_first_var.get()),
                 "told_hidden": bool(self._settings.get("told_hidden", False))}
         self.defaults.save_settings(data)
         self.updates.save(data)
@@ -1938,14 +1943,16 @@ class App:
             if name not in self._monitors:
                 self._cards.pop(name).destroy()
         S = self.s
+        alerting = []
         for name, mon in self._monitors.items():
             card = self._cards.get(name)
             if card is None:
                 card = TargetCard(self.cards_scroll.inner, self.look, name,
                                   self._select_card, self._target_menu, self._step_card)
-                card.pack(side="top", fill="x", pady=(0, S(8)))
                 self._cards[name] = card
             state = self._state_of(name, mon)
+            if state == "alert":
+                alerting.append(name)
             n, loss, avg, jitter, reached = mon.summary()
             if name in self._loaded:
                 stats = "Saved session" + (f"  ·  {n} hops" if n else "")
@@ -1968,6 +1975,18 @@ class App:
                          f"MOS {score:.1f}" if score is not None else ""]
                 stats = "  ·  ".join(p for p in parts if p)
             card.update_card(state, name, stats, selected=(name == self._active))
+        # With 25 targets the one alerting was often below the fold. They
+        # go first, each group in the list's own order, so a clear puts a
+        # target back where it was.
+        order = list(self._cards)
+        if self.alerting_first_var.get():
+            order = alerting + [n for n in order if n not in alerting]
+        if order != self._card_order:
+            self._card_order = order
+            for name in order:
+                self._cards[name].pack_forget()
+            for name in order:
+                self._cards[name].pack(side="top", fill="x", pady=(0, S(8)))
         live = sum(1 for n in self._monitors if n not in self._loaded)
         self.targets_caption.configure(text=f"TARGETS  ·  {live}" if live else "TARGETS")
         runs = [m.running for n, m in self._monitors.items() if n not in self._loaded]
