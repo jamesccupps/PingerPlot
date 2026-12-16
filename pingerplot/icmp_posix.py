@@ -25,6 +25,8 @@ IPv6 is the same technique on ``SOCK_DGRAM``/``IPPROTO_ICMPV6`` (gated by
 the same ``ping_group_range``): the hop limit by ``IPV6_UNICAST_HOPS``, the
 router's errors from the error queue after ``IPV6_RECVERR``, the traffic
 class by ``IPV6_TCLASS``. :func:`ping` picks the family from the address.
+Its live tests reach ::1 only; a router's errors are decoded from control
+messages built as the kernel lays them out (linux/errqueue.h, in6.h).
 
 Same signature and same :class:`PingResult` as the Windows backend, so the
 engine above does not know or care which one it is talking to.

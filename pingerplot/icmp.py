@@ -9,8 +9,12 @@ That is exactly the primitive a traceroute needs.
 
 IPv6 goes through ``Icmp6CreateFile`` / ``Icmp6SendEcho2`` the same way: the
 hop limit is ``IP_OPTION_INFORMATION.Ttl``, and a router's "hop limit
-exceeded" comes back as the same IP_TTL_EXPIRED_TRANSIT with its address.
-:func:`ping` picks the API from the address it's given.
+exceeded" is IP_HOP_LIMIT_EXCEEDED, the same number as IP_TTL_EXPIRED_TRANSIT,
+with its address. :func:`ping` picks the API from the address it's given.
+Status, as of writing: the reply layout, a source address, one the machine
+lacks and no route were checked live (to ::1, and to documentation space
+with no IPv6 route); a router's answers were not, for want of an IPv6 path,
+and are decoded from buffers laid out as the API documents them.
 
 The IPv4 address round-trips below assume a little-endian host (x86/x64),
 which is every Windows machine this targets.
