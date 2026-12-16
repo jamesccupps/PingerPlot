@@ -94,6 +94,8 @@ def _short_reason(status: str) -> str:
 
 
 ADD_HINT = "A host name or IP address. Ctrl+N comes back here."
+TCP_OFFER = "This host doesn't answer pings. Check it with TCP port 443 instead?"
+TCP_OFFER_MORE = "Only the destination is probed then, not each hop on the way."
 NOT_A_HOST = ("That isn't a host name or IP address. Type a name like example.net or an address "
               "like 192.0.2.1.")
 # What a host name is made of: letters and digits in any script (an
@@ -607,6 +609,30 @@ class App:
         # how far back those probes go (see _update_covers).
         self.detail_covers = ttk.Label(stats, text="", style="Muted.TLabel")
         self.detail_covers.pack(side="left", padx=(S(4), 0))
+
+        # For a target whose destination never answers pings: check it with
+        # TCP to port 443 instead (see _update_tcp_offer).
+        self.tcp_offer = ttk.Frame(parent, style="Tile.TFrame", padding=(S(14), S(8)))
+        offer_text = ttk.Frame(self.tcp_offer, style="Card.TFrame")
+        offer_text.pack(side="left", fill="x", expand=True)
+        self.tcp_offer_label = ttk.Label(offer_text, text=TCP_OFFER, style="Card.TLabel",
+                                         wraplength=S(480), justify="left")
+        self.tcp_offer_label.pack(side="top", anchor="w")
+        ttk.Label(offer_text, text=TCP_OFFER_MORE, style="Card.Muted.TLabel", wraplength=S(480),
+                  justify="left").pack(side="top", anchor="w")
+        self.tcp_offer_no = ttk.Button(self.tcp_offer, text="Not now", style="Card.Subtle.TButton",
+                                       command=self._dismiss_tcp_offer)
+        self.tcp_offer_no.pack(side="right")
+        self.tcp_offer_yes = ttk.Button(self.tcp_offer, text="Check with TCP 443",
+                                        style="Card.Accent.TButton", command=self._take_tcp_offer)
+        self.tcp_offer_yes.pack(side="right", padx=(S(12), S(6)))
+
+        def wrap(event) -> None:
+            for w in offer_text.winfo_children():
+                w.configure(wraplength=max(S(160), event.width))
+        offer_text.bind("<Configure>", wrap)
+        self._tcp_offer_shown = False
+        self._tcp_offer_dismissed: set = set()     # targets told "Not now", this session
 
         self.banner = ttk.Frame(parent, style="Banner.TFrame", padding=(S(14), S(8)))
         self.banner_label = ttk.Label(self.banner, text="", style="Banner.TLabel",
@@ -1851,6 +1877,7 @@ class App:
         self._update_detail(views, status, target_ip)
         self._update_covers(views)
         self._update_elevate_button()
+        self._update_tcp_offer(views)
         self._update_table(views)
         self._update_events()
         # Redraw the visible canvas only when its data changed since the last
@@ -2053,6 +2080,47 @@ class App:
         if not mon.reached_target:
             parts.append("the destination isn't answering")
         return "  ·  ".join(parts)
+
+    # Probes at the last hop that answers before TCP is offered: by then the
+    # search past it for the destination has run, and a reply lost in the
+    # first trace hasn't made a target that answers pings look like one
+    # that doesn't.
+    TCP_OFFER_AFTER = 5
+
+    def _tcp_offer_wanted(self, views: List[HopView]) -> bool:
+        """Whether to offer TCP 443 to the selected target: running ICMP
+        whose destination has never answered, not told "Not now". A saved
+        session can't be restarted, and TCP and UDP targets have chosen."""
+        name, mon = self._active, self._active_monitor()
+        return (mon is not None and name not in self._loaded
+                and name not in self._tcp_offer_dismissed
+                and mon.running and not mon.paused and not mon.retrying
+                and mon.packet_type == "icmp" and not mon.reached_target
+                and bool(views) and views[-1].sent >= self.TCP_OFFER_AFTER)
+
+    def _update_tcp_offer(self, views: List[HopView]) -> None:
+        want = self._tcp_offer_wanted(views)
+        if want != self._tcp_offer_shown:
+            self._tcp_offer_shown = want
+            if want:
+                self.tcp_offer.pack(side="top", fill="x", pady=(self.s(10), 0),
+                                    before=self._banner_anchor)
+            else:
+                self.tcp_offer.pack_forget()
+
+    def _take_tcp_offer(self) -> None:
+        """Restart the selected target in TCP to port 443, destination only
+        (no administrator rights needed), with its other settings."""
+        name, mon = self._active, self._active_monitor()
+        if mon is None or name in self._loaded:
+            return
+        self._start(name, dict(mon.start_options(), packet_type="tcp", port=443,
+                               final_hop_only=True))
+
+    def _dismiss_tcp_offer(self) -> None:
+        if self._active:
+            self._tcp_offer_dismissed.add(self._active)
+        self._update_tcp_offer(self.monitor.snapshot()[0])
 
     def _set_banner(self, alerts: List[str]) -> None:
         if alerts:
