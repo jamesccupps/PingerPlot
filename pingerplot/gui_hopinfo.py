@@ -64,8 +64,8 @@ def facts(address: Optional[str], hostname: Optional[str], where: Where,
         # Its numbers here come from probes other targets sent too: say so,
         # or a loss at this hop reads as this target's alone.
         rows.append(("Probed", f"once for the {shared} targets that go through it, not by each "
-                               f"(each still probes it itself every {sharedhops.SELF_CHECK_ROUNDS}th "
-                               "round)"))
+                               f"(each still probes it itself once every {sharedhops.period(shared)} "
+                               "rounds, taking turns)"))
     return rows
 
 

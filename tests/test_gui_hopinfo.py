@@ -90,7 +90,10 @@ def test_details_for_a_router_not_yet_looked_up():
 def test_details_say_when_the_hops_probe_is_shared():
     where = Locator(_geo()).where(PUBLIC, CHICAGO_NAME)
     rows = dict(gui_hopinfo.facts(PUBLIC, CHICAGO_NAME, where, shared=25))
-    assert rows["Probed"].startswith("once for the 25 targets that go through it")
+    assert rows["Probed"] == ("once for the 25 targets that go through it, not by each "
+                              "(each still probes it itself once every 25 rounds, taking turns)")
+    rows = dict(gui_hopinfo.facts(PUBLIC, CHICAGO_NAME, where, shared=3))
+    assert "once every 10 rounds" in rows["Probed"]
     assert "Probed" not in dict(gui_hopinfo.facts(PUBLIC, CHICAGO_NAME, where, shared=1))
     assert "Probed" not in dict(gui_hopinfo.facts(PUBLIC, CHICAGO_NAME, where))
 

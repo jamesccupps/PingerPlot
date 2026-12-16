@@ -220,9 +220,10 @@ def build_option_form(parent, look, ov: OptionVars, browse_log: Callable[[], Non
                 "Ping just the destination, without mapping the route.", _switch(ov["final_hop_only"]))
     setting_row(card, look, "Probe shared hops once",
                 "Targets that start out through the same routers (your gateway, your ISP) share one "
-                "probe a round for each of those hops instead of sending one each, and each still "
-                f"probes them itself every {sharedhops.SELF_CHECK_ROUNDS}th round. Fewer probes, and "
-                "a gateway that limits its replies stops showing loss that isn't there. ICMP only.",
+                "probe a round for each of those hops instead of sending one each. Each still probes "
+                f"them itself in turn: once every {sharedhops.SELF_CHECK_ROUNDS} rounds, or every 25 "
+                "when 25 targets share them. Fewer probes, and a gateway that limits its replies "
+                "stops showing loss that isn't there. ICMP only.",
                 _switch(ov["share_hops"]))
 
     card = section(parent, look, "Alerts")

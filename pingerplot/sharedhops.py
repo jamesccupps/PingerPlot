@@ -19,9 +19,9 @@ later takes the result if it's fresh for its own interval and it hasn't taken
 it before. A result that isn't that router's time-exceeded or a plain timeout
 (the leader's path moved, or a router spoke for the leader's destination, or
 this computer couldn't send it) isn't taken: the monitor probes the hop
-itself. A monitor also probes its shared hops itself every SELF_CHECK_ROUNDS
-rounds, so a path that branches at a shared hop for one target is still seen
-and each target's route knowledge stays its own.
+itself. A monitor also probes each shared hop itself once a period (see
+period()), so a path that branches at a shared hop for one target is still
+seen and each target's route knowledge stays its own.
 
 ICMP only: a TCP or UDP round is one capture round (tcpudp.probe_path), and
 splitting it isn't worth it yet.
@@ -34,9 +34,8 @@ from typing import Callable, Dict, Hashable, Optional, Set, Tuple
 
 from . import icmp
 
-# Each monitor probes its shared hops itself one round in this many. The
-# monitors' turns are spread over the rounds (Member.slot): together, 25
-# targets on the same round sent the gateway the burst sharing removes.
+# Each monitor probes a shared hop itself at least one round in this many
+# (period()).
 SELF_CHECK_ROUNDS = 10
 # A result is fresh for a monitor for this share of its interval. Its rounds
 # are an interval apart, so it never takes the same sample twice.
@@ -49,6 +48,27 @@ WAIT_GRACE_S = 0.25
 FORGET_S = 600.0
 
 _LEAD, _WAIT, _TAKE, _OWN = "lead", "wait", "take", "own"
+
+
+def period(sharers: int) -> int:
+    """How many of its rounds apart a monitor probes a hop that ``sharers``
+    targets share itself: SELF_CHECK_ROUNDS, or one round per target when
+    more share it. Every ten rounds each, 25 targets sent the hop 2.5 of
+    their own checks a round between them, most of what a shared gateway
+    still got: a gateway answering one time-exceeded a second still showed
+    44% loss at hop 1. One a round in all, whatever the number of targets,
+    costs a target that alone takes another path at a shared hop up to a
+    round per target sharing it before its own check sees that."""
+    return max(SELF_CHECK_ROUNDS, sharers)
+
+
+def due(round_no: int, last: int, every: int, slot: int) -> bool:
+    """Whether round ``round_no`` is a monitor's own check of a hop it
+    last checked itself (or began sharing) in round ``last``: its turn
+    (SharedHops.turn), or the period has passed since. The turn alone
+    left a gap of up to two periods when the number of targets sharing
+    the hop changed between checks."""
+    return (round_no + slot) % every == 0 or round_no - last >= every
 
 
 def usable(r: icmp.PingResult, address: str) -> bool:
@@ -68,13 +88,13 @@ class Member:
     """One monitor run taking part. A restarted monitor is a new member, so
     a worker that outlived its run can't lead or take for the new one."""
 
-    __slots__ = ("gen", "interval", "timeout_s", "slot")
+    __slots__ = ("gen", "interval", "timeout_s", "seq")
 
-    def __init__(self, gen: int, interval: float, timeout_s: float, slot: int) -> None:
+    def __init__(self, gen: int, interval: float, timeout_s: float, seq: int) -> None:
         self.gen = gen
         self.interval = interval
         self.timeout_s = timeout_s
-        self.slot = slot        # which round in SELF_CHECK_ROUNDS it probes its shared hops itself
+        self.seq = seq          # the order it joined in: its place in the turns (SharedHops.turn)
 
 
 class _Entry:
@@ -108,13 +128,13 @@ class SharedHops:
         self._members: Set[Member] = set()
         self._entries: Dict[Hashable, _Entry] = {}
         self._used: Dict[Hashable, Dict[Member, float]] = {}    # key -> member -> last use
-        self._next_slot = 0
+        self._next_seq = 0
         self._tidied = clock()
 
     def register(self, gen: int, interval: float, timeout_s: float) -> Member:
         with self._lock:
-            member = Member(gen, interval, timeout_s, self._next_slot)
-            self._next_slot = (self._next_slot + 1) % SELF_CHECK_ROUNDS
+            member = Member(gen, interval, timeout_s, self._next_seq)
+            self._next_seq += 1
             self._members.add(member)
             return member
 
@@ -167,11 +187,29 @@ class SharedHops:
         """How many monitors have used ``key`` lately: whose own rounds would
         each probe that hop without this."""
         with self._lock:
-            now = self._clock()
-            return sum(1 for m, t in self._used.get(key, {}).items()
-                       if m in self._members and now - t <= 2 * (m.interval + m.timeout_s))
+            return len(self._sharing(key))
+
+    def turn(self, member: Member, key: Hashable) -> Tuple[int, int]:
+        """When ``member`` probes the hop ``key`` names itself: in its rounds
+        r where (r + slot) % period == 0, returned as (period, slot). The
+        targets sharing the hop take turns in the order they joined, spread
+        evenly over the period, so in step they send it one own check a
+        round or fewer. The turns used to be ten slots dealt out as monitors
+        joined, which a longer period would bunch into its first ten rounds.
+        A turn moves when a target joins or leaves; due() keeps own checks
+        no further apart than the longest period in force between them."""
+        with self._lock:
+            sharing = sorted(self._sharing(key) | {member}, key=lambda m: m.seq)
+        n = len(sharing)
+        every = period(n)
+        return every, sharing.index(member) * every // n
 
     # --- under the lock ---------------------------------------------------------------
+    def _sharing(self, key: Hashable) -> Set[Member]:
+        now = self._clock()
+        return {m for m, t in self._used.get(key, {}).items()
+                if m in self._members and now - t <= 2 * (m.interval + m.timeout_s)}
+
     def _claim(self, member: Member, key: Hashable, max_age: float) -> Tuple[str, Optional[_Entry]]:
         with self._lock:
             if member not in self._members:

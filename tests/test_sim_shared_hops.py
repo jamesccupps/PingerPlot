@@ -5,7 +5,9 @@ routers once for every target (sharedhops)."""
 import threading
 import time
 
-from pingerplot import icmp, sharedhops
+import pytest
+
+from pingerplot import icmp
 from pingerplot.monitor import Monitor
 from pingerplot.sharedhops import SharedHops
 from sim_network import MultiSim, SimNetwork, router
@@ -51,6 +53,14 @@ def _mean(values):
     return sum(values) / len(values)
 
 
+def _checks_next(t, ttl=1):
+    """Whether target ``t``'s next round is its turn to probe hop ``ttl``
+    itself."""
+    m = t.m
+    every, slot = m.hop_broker.turn(m._share_member, m._share_keys[ttl])
+    return (m._round + 1 + slot) % every == 0
+
+
 def test_shared_routers_get_about_a_probe_an_interval_and_every_target_its_sample():
     net = SimNetwork(25, shared=4, own=3)
     sim = MultiSim(net, interval=2.5)
@@ -87,11 +97,13 @@ def test_with_sharing_off_every_target_probes_every_hop_every_round():
 
 def test_a_rate_limited_gateway_stops_reading_as_loss_when_shared():
     # 25 targets every 2.5 s: ten probes a second at the gateway. Shared,
-    # about one (each target's own check every tenth round, mostly). In
-    # step, the own checks go out in the same moment as the probe for all.
+    # under one: the probe for all, and one target's own check a round. In
+    # step, the own check goes out in the same moment as the probe for all.
+    # With own checks every tenth round each, a gateway answering one a
+    # second still showed 45% loss, two a second in step 7%.
     in_step = {"phases": [0.0] * 25, "drift": 0}
-    for per_second, timing, unshared_above, shared_below in ((4, {}, 0.5, 0.02), (2, {}, 0.7, 0.15),
-                                                             (2, in_step, 0.85, 0.15)):
+    for per_second, timing, unshared_above, shared_below in (
+            (4, {}, 0.5, 0.02), (2, {}, 0.7, 0.05), (2, in_step, 0.85, 0.05), (1, {}, 0.85, 0.38)):
         loss = {}
         for share in (False, True):
             net = SimNetwork(25)
@@ -103,24 +115,32 @@ def test_a_rate_limited_gateway_stops_reading_as_loss_when_shared():
         assert loss[False] > unshared_above and loss[True] < shared_below, (per_second, timing, loss)
 
 
-def test_each_target_probes_its_shared_hops_itself_every_tenth_round_in_turns():
-    # Rounds in step: without the turns, every target's own check would
-    # land on the gateway in the same round, the burst sharing removes.
-    net = SimNetwork(25)
-    sim = MultiSim(net, interval=2.5, phases=[0.0] * 25, drift=0)
+@pytest.mark.parametrize("targets, every", [(25, 25), (5, 10)])
+def test_each_target_probes_its_shared_hops_itself_once_a_period_in_turns(targets, every):
+    # Rounds in step. Every ten rounds each, 25 targets sent the gateway two
+    # or three own checks a round on top of the probe for all; once a round
+    # in all now, however many targets.
+    net = SimNetwork(targets)
+    sim = MultiSim(net, interval=2.5, phases=[0.0] * targets, drift=0)
     sim.run(MINUTE)
-    rounds_of = {t.m.target_ip: t.m for t in sim.targets}
-    seen = []
-    net.hold = lambda target, ttl: seen.append((net.now, target, rounds_of[target]._round)) if ttl == 1 else None
+    of = {t.m._share_member: t.m for t in sim.targets}
+    checks, probes = [], {}
+    probe = sim.broker.probe
+
+    def watched(member, key, address, send, **kw):
+        if key[5] == 1 and kw["own"]:
+            checks.append((net.now, of[member].target_ip, of[member]._round))
+        return probe(member, key, address, send, **kw)
+    sim.broker.probe = watched
+    net.hold = lambda target, ttl: probes.__setitem__(net.now, probes.get(net.now, 0) + 1) if ttl == 1 else None
     sim.run(10 * MINUTE)
-    per_moment = {}
-    for now, _target, _round in seen:
-        per_moment[now] = per_moment.get(now, 0) + 1
-    assert max(per_moment.values()) <= 4, "one probe for all, and two or three own checks"
+    moments = {}
+    for now, _target, _round in checks:
+        moments[now] = moments.get(now, 0) + 1
+    assert max(moments.values()) == 1 and max(probes.values()) <= 2, "one own check, one probe for all"
     for target in net.targets:
-        own_rounds = sorted(r for _now, t, r in seen if t == target)
-        gaps = [b - a for a, b in zip(own_rounds, own_rounds[1:])]
-        assert own_rounds and max(gaps) <= sharedhops.SELF_CHECK_ROUNDS, target
+        rounds = sorted(r for _now, t, r in checks if t == target)
+        assert {b - a for a, b in zip(rounds, rounds[1:])} == {every}, target
 
 
 def test_a_route_change_on_one_target_is_seen_by_that_target():
@@ -217,7 +237,7 @@ def test_a_round_whose_own_probes_cannot_leave_takes_nothing_shared():
     sim = MultiSim(net, interval=2.5, phases=[0.0, 0.4], drift=0)
     a, b = sim.targets                          # a leads, b takes a's a second later
     sim.run(MINUTE - 1.0)
-    while (b.m._round + 1 + b.m._share_member.slot) % sharedhops.SELF_CHECK_ROUNDS == 0:
+    while _checks_next(b):
         sim.run(2.5)                            # not a round b checks the hops itself anyway
     sim.run(1.5)                                # a's round
     dest = len(b.m.samples_for(b.route_len))
@@ -233,7 +253,7 @@ def test_a_sample_from_another_targets_probe_is_stamped_when_that_was_sent():
     sim = MultiSim(net, interval=2.5, phases=[0.0, 0.4], drift=0, broker=broker)
     a, b = sim.targets
     sim.run(MINUTE - 1.0)
-    while (b.m._round + 1 + b.m._share_member.slot) % sharedhops.SELF_CHECK_ROUNDS == 0:
+    while _checks_next(b):
         sim.run(2.5)
     sim.run(2.5)                                # a's round, then b's a second later
     assert b.m.samples_for(1)[-1].t == 5000.0 + net.now - 1.5
@@ -284,9 +304,7 @@ def test_a_target_stopped_mid_round_does_not_hold_up_the_others():
     try:
         sim.run(10.0)
 
-        def checks(t):
-            return (t.m._round + 1 + t.m._share_member.slot) % sharedhops.SELF_CHECK_ROUNDS == 0
-        while checks(leader) or checks(follower):
+        while _checks_next(leader) or _checks_next(follower):
             leader.round(net.now)
             follower.round(net.now)
 

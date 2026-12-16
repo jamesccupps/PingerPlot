@@ -39,7 +39,7 @@ import urllib.parse
 import urllib.request
 from collections import deque
 from concurrent.futures import ThreadPoolExecutor
-from typing import Callable, Deque, Dict, List, Optional, Tuple
+from typing import Callable, Deque, Dict, List, Optional, Set, Tuple
 
 try:
     import winsound  # Windows stdlib; used for the alert beep
@@ -411,11 +411,11 @@ class _RoundShare:
 
     __slots__ = ("member", "keys", "own", "max_age", "taken")
 
-    def __init__(self, member: sharedhops.Member, keys: Dict[int, tuple], own: bool,
+    def __init__(self, member: sharedhops.Member, keys: Dict[int, tuple], own: Set[int],
                  max_age: float) -> None:
         self.member = member
         self.keys = keys            # ttl -> the hop's key (sharedhops)
-        self.own = own              # this monitor's self-check round: it probes them all itself
+        self.own = own              # the hops whose turn it is: probed itself, offered to the others
         self.max_age = max_age
         # ttl -> when the probe applied was sent, for the hops whose result
         # came from another target's probe. Written by the probe threads,
@@ -463,6 +463,7 @@ class Monitor:
         self.hop_broker = sharedhops.BROKER
         self._share_member: Optional[sharedhops.Member] = None
         self._share_keys: Dict[int, tuple] = {}     # the last round's shared hops, for shared_hops()
+        self._own_round: Dict[tuple, int] = {}      # key -> the round it last probed that hop itself
         self._local_ip = "0.0.0.0"
         self._tos = 0               # derived from dscp; the byte that goes on the wire
         self._payload = icmp.DEFAULT_PAYLOAD
@@ -734,6 +735,7 @@ class Monitor:
                 return
             self._share_member = None
             self._share_keys = {}
+        self._own_round = {}
         self.hop_broker.unregister(member)
 
     def shared_hops(self) -> Dict[int, int]:
@@ -1627,7 +1629,7 @@ class Monitor:
         router = key[-1][-1]        # a key ends with the routers up to its hop
         r, sent = self.hop_broker.probe(share.member, key, router, lambda: self._do_probe(ttl),
                                         max_age=share.max_age, timeout_s=self.timeout_ms / 1000,
-                                        own=share.own)
+                                        own=ttl in share.own)
         if sent is not None:
             share.taken[ttl] = sent
         return r
@@ -1657,7 +1659,14 @@ class Monitor:
             self._share_keys = keys
         if not keys:
             return None
-        own = (self._round + member.slot) % sharedhops.SELF_CHECK_ROUNDS == 0
+        own = set()
+        last = self._own_round
+        self._own_round = {key: last.get(key, self._round) for key in keys.values()}
+        for ttl, key in keys.items():
+            every, slot = self.hop_broker.turn(member, key)
+            if sharedhops.due(self._round, self._own_round[key], every, slot):
+                own.add(ttl)
+                self._own_round[key] = self._round
         return _RoundShare(member, keys, own, sharedhops.FRESH * self.interval)
 
     def _probe_round(self, route_len: int, gen: int) -> int:

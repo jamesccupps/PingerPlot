@@ -156,10 +156,53 @@ def test_a_monitor_that_left_shares_nothing(broker, clock):
     assert broker.sharers(KEY) == 1
 
 
-def test_the_self_check_turns_are_spread_over_the_rounds(broker):
-    slots = [broker.register(1, 2.5, 1.0).slot for _ in range(25)]
-    per_slot = [slots.count(s) for s in range(sharedhops.SELF_CHECK_ROUNDS)]
-    assert sorted(set(per_slot)) == [2, 3]
+@pytest.mark.parametrize("n", [1, 3, 10, 12, 25, 40])
+def test_own_checks_take_turns_evenly_over_a_period_of_ten_rounds_or_one_per_target(broker, n):
+    members = [broker.register(1, 2.5, 1.0) for _ in range(n)]
+    for m in members:
+        ask(broker, m, Sender())
+    turns = [broker.turn(m, KEY) for m in members]
+    every = max(10, n)
+    assert {p for p, _slot in turns} == {every} and every == sharedhops.period(n)
+    slots = sorted(slot for _p, slot in turns)
+    if n >= 10:
+        assert slots == list(range(n)), "one own check a round"
+    else:
+        assert len(set(slots)) == n and min(b - a for a, b in zip(slots, slots[1:] + [every])) >= every // n
+
+
+def test_a_target_not_sharing_yet_counts_itself(broker):
+    a = broker.register(1, 2.5, 1.0)
+    assert broker.turn(a, KEY) == (10, 0)
+
+
+def test_the_gap_between_own_checks_is_the_period_and_never_more(broker, clock):
+    # Targets come and go: an own check is exactly the period after the one
+    # before while the period stays, and never more than the longest period
+    # in force between the two when it changes.
+    members = [broker.register(1, 2.5, 1.0) for _ in range(20)]
+    me = members[7]
+    own, periods, last = [], {}, 0
+    for r in range(1, 400):
+        if r == 150:
+            for m in members[:7] + members[12:]:    # 15 of the 20 leave
+                broker.unregister(m)
+        if r == 250:
+            members += [broker.register(1, 2.5, 1.0) for _ in range(30)]
+        for m in [m for m in members if m in broker._members]:
+            ask(broker, m, Sender())
+        every, slot = broker.turn(me, KEY)
+        periods[r] = every
+        if sharedhops.due(r, last, every, slot):
+            own.append(r)
+            last = r
+        clock.t += 2.5
+    gaps = list(zip(own, own[1:]))
+    assert all(b - a <= max(periods[r] for r in range(a + 1, b + 1)) for a, b in gaps)
+    assert [periods[r] for r in (100, 200, 350)] == [20, 10, 35]
+    for lo, hi, every in ((20, 140, 20), (160, 240, 10), (290, 390, 35)):
+        steady = {b - a for a, b in gaps if lo < a and b < hi}
+        assert steady == {every}, (lo, hi, steady)
 
 
 def test_sharers_are_the_monitors_that_used_the_hop_lately(broker, clock):
