@@ -447,7 +447,9 @@ def destination_p95(reader: Reader, target: str, since: float, until: float) -> 
 @dataclass
 class HopStat:
     """One hop of a range as trouble.rank and a Locator read a hop: its
-    figures over the range, and its busiest router as the one at it."""
+    figures over the range, and the router at it. Where more than one
+    answered over the range (a reroute, load balancing), ``hostname`` says
+    so instead: it is what rank calls a hop it can't place."""
     ttl: int
     sent: int
     loss_pct: float
@@ -455,6 +457,7 @@ class HopStat:
     address: Optional[str]
     hostname: Optional[str]
     best_here: Optional[float]
+    routers: List[Router] = field(default_factory=list)
 
 
 def hop_stats(rows: List[HopRow]) -> List[HopStat]:
@@ -464,10 +467,15 @@ def hop_stats(rows: List[HopRow]) -> List[HopStat]:
     for hop in rows:
         recv = sum(r.recv for r in hop.routers if r.avg is not None)
         total = sum(r.avg * r.recv for r in hop.routers if r.avg is not None)
-        first = hop.routers[0] if hop.routers else None
-        out.append(HopStat(hop.ttl, hop.sent, hop.loss_pct, total / recv if recv else None,
-                           first.addr if first else None, first.name if first else None,
-                           first.rtt_min if first else None))
+        avg = total / recv if recv else None
+        if len(hop.routers) == 1:
+            (r,) = hop.routers
+            out.append(HopStat(hop.ttl, hop.sent, hop.loss_pct, avg, r.addr, r.name, r.rtt_min,
+                               hop.routers))
+        else:
+            out.append(HopStat(hop.ttl, hop.sent, hop.loss_pct, avg, None,
+                               f"the {len(hop.routers)} routers at hop {hop.ttl}" if hop.routers
+                               else None, None, hop.routers))
     return out
 
 
@@ -478,8 +486,16 @@ def where_trouble(rows: List[HopRow], where, reached: bool) -> str:
     the range (End.destination); otherwise the last row is a router. ""
     when nothing answered."""
     def place(v):
-        w = where.view(v)
-        return w.text, w.point
+        if len(v.routers) == 1:
+            w = where.view(v)
+            return w.text, w.point
+        # Several routers over the range: placed only where they all are in
+        # one place. The busiest one's place put the loss that came with a
+        # reroute on the route it replaced.
+        found = [where.where(r.addr, r.name, r.rtt_min) for r in v.routers]
+        if found and found[0].text and all(w.text == found[0].text for w in found):
+            return found[0].text, found[0].point
+        return None
 
     stats = hop_stats(rows)
     ranked = trouble.rank(stats, place, reached)

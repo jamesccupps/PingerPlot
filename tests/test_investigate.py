@@ -125,6 +125,30 @@ def test_where_the_trouble_was_needs_enough_probes():
         "it takes 20).")
 
 
+def _rerouted(hop2):
+    """Loss from hop 2 on, where two routers answered over the range (named
+    ``hop2``): one before a reroute, one after it."""
+    def router(addr, name, recv, avg):
+        return investigate.Router(addr, recv, avg, avg - 1, avg + 1, 0.5, name)
+    return [investigate.HopRow(1, 200, 200, [router(R1a, None, 200, 2.0)]),
+            investigate.HopRow(2, 200, 188, [router(R2, hop2[0], 120, 5.0),
+                                              router(R3, hop2[1], 68, 30.0)]),
+            investigate.HopRow(3, 200, 188, [router(DEST, None, 188, 31.0)])]
+
+
+def test_where_the_trouble_was_at_a_hop_two_routers_took_turns_at(reader):
+    """Hop 2 was Chicago's router before a reroute and Denver's after, with
+    the loss: placed by the busier one, the verdict blamed Chicago."""
+    text = investigate.where_trouble(_rerouted(("ae1.cr1.chi1.example.net", "ae1.cr1.den1.example.net")),
+                                     _names_only(), reached=True)
+    assert text.startswith("Loss reaching the destination starts at the 2 routers at hop 2 (hop 2, 6%)")
+    assert "Chicago" not in text
+    text = investigate.where_trouble(_rerouted(("ae1.cr1.chi1.example.net", "ae2.cr2.chi1.example.net")),
+                                     _names_only(), reached=True)
+    assert text.startswith("Loss reaching the destination starts in Chicago, US (hop 2, 6%)"), \
+        "both in one place: that place"
+
+
 def test_where_the_trouble_was_with_a_destination_that_never_answered(reader):
     rows = investigate.hops(reader, "svc.example.com", T0, T0 + 1199)[:2]
     text = investigate.where_trouble(rows, _names_only(), reached=False)
