@@ -95,7 +95,8 @@ def test_lookup_rejects_unsuccessful_body(monkeypatch):
         def __exit__(self, *a): return False
         def read(self, *_a): return b'{"success": false}'
     monkeypatch.setattr(geoip.urllib.request, "urlopen", lambda req, timeout=0: _Resp())
-    assert geoip.GeoResolver()._lookup("8.8.8.8") is None
+    with pytest.raises(geoip.NotAnAnswer):
+        geoip.GeoResolver()._lookup("8.8.8.8")
 
 
 def _body(monkeypatch, raw: bytes):
@@ -112,7 +113,8 @@ def test_lookup_rejects_a_body_that_is_valid_json_but_not_an_object(monkeypatch)
     data.get() on it raises AttributeError rather than returning falsey."""
     for raw in (b"[]", b'"nope"', b"42", b"null", b'[{"success": true}]'):
         _body(monkeypatch, raw)
-        assert geoip.GeoResolver()._lookup("8.8.8.8") is None, raw
+        with pytest.raises(geoip.NotAnAnswer):      # and not "no location" for this address
+            geoip.GeoResolver()._lookup("8.8.8.8")
 
 
 def test_a_malformed_body_does_not_kill_the_worker(monkeypatch):
@@ -126,11 +128,10 @@ def test_a_malformed_body_does_not_kill_the_worker(monkeypatch):
     try:
         r.request("8.8.8.8")
         deadline = time.monotonic() + 5.0
-        while "8.8.8.8" not in r.cache and time.monotonic() < deadline:
+        while r.failures == 0 and time.monotonic() < deadline:
             time.sleep(0.01)
-        assert "8.8.8.8" in r.cache and r.cache["8.8.8.8"] is None
+        assert r.failures == 1 and "8.8.8.8" not in r.cache, "it says nothing about the address"
         assert r._thread.is_alive(), "worker died on a malformed reply"
-        assert r.failures == 0, "a handled shape is not a crash"
 
         # And it must still serve the next address rather than sitting dead.
         _body(monkeypatch, json.dumps({"success": True, "latitude": 1.0,
@@ -159,7 +160,7 @@ def test_an_unexpected_exception_is_counted_not_fatal(monkeypatch):
             time.sleep(0.01)
         assert r.failures == 1
         assert r._thread.is_alive()
-        assert r.cache["8.8.8.8"] is None
+        assert "8.8.8.8" not in r.cache, "a surprise is no answer about the address"
     finally:
         r.stop()
 
@@ -193,5 +194,6 @@ def test_the_url_carries_the_canonical_address(monkeypatch):
             return b'{"success": false}'
     monkeypatch.setattr(geoip.urllib.request, "urlopen",
                         lambda req, timeout=None: seen.append(req.full_url) or Resp())
-    geoip.GeoResolver()._lookup("2606:4700:0000::1111")
+    with pytest.raises(geoip.NotAnAnswer):
+        geoip.GeoResolver()._lookup("2606:4700:0000::1111")
     assert seen[0].startswith("https://ipwho.is/2606:4700::1111?")

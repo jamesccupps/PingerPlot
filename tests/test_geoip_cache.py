@@ -217,6 +217,55 @@ def test_an_error_page_in_a_row_waits_too_and_says_which(monkeypatch):
     assert r._today == geoip._FRUITLESS_LIMIT, "replies count toward the day"
 
 
+@pytest.mark.parametrize("reply", [
+    {"success": False, "message": "You've hit the monthly limit"},       # what a quota might look like
+    {"error": "blocked by policy", "category": "uncategorized"},         # a web filter's block page
+    ["not", "the", "service"],
+])
+def test_a_reply_that_is_not_an_answer_is_never_kept_as_no_location(monkeypatch, tmp_path, reply):
+    """Any JSON without "success" was remembered as "no location" for 30
+    days, in lookups.json: a day over the service's limit, or behind a
+    filter, blanked every router looked up that day for a month."""
+    _reply(monkeypatch, reply)
+    path = tmp_path / geoip.CACHE_NAME
+    r = GeoResolver(path)
+    r.request(PUBLIC)
+    r._process(r._q.get_nowait())
+    assert PUBLIC not in r.cache and r.failures == 1 and r._today == 1
+    r._dirty = True
+    assert r.save() and json.loads(path.read_text(encoding="utf-8"))["hosts"] == {}
+    # Asked again, but not for an hour: if this is how the service says it
+    # has nothing on one address, a retry a minute would use up the day.
+    r.request(PUBLIC)
+    assert r._q.empty() and 3500 < r._retry_at[PUBLIC] - time.monotonic() <= 3600
+    again = GeoResolver(path)
+    again.request(PUBLIC)
+    assert again._q.qsize() == 1, "nothing on disk stops it being asked after a restart"
+
+
+def test_the_services_own_no_location_is_kept(monkeypatch, tmp_path):
+    # "success" from the service, with no position: its answer for this address.
+    _reply(monkeypatch, {"success": True, "city": "", "connection": {}})
+    path = tmp_path / geoip.CACHE_NAME
+    r = GeoResolver(path)
+    r.request(PUBLIC)
+    r._process(r._q.get_nowait())
+    assert PUBLIC in r.cache and r.get(PUBLIC) is None and r.failures == 0
+    assert r.save() and json.loads(path.read_text(encoding="utf-8"))["hosts"][PUBLIC]["info"] is None
+    again = GeoResolver(path)
+    again.request(PUBLIC)
+    assert again._q.empty(), "not asked again for 30 days"
+
+
+def test_replies_that_are_not_answers_in_a_row_make_everything_wait(monkeypatch):
+    _reply(monkeypatch, {"success": False})
+    r = GeoResolver()
+    for _ in range(geoip._FRUITLESS_LIMIT):
+        r._process(PUBLIC)
+    assert r._held() and r.paused == ("the lookup service's replies aren't answers (its limit, or a "
+                                      "filter?); trying again in 1 min")
+
+
 def test_nothing_private_is_ever_queued():
     r = GeoResolver()
     for ip in ("10.0.0.1", "100.64.0.1", "192.168.1.1", "172.16.5.4"):

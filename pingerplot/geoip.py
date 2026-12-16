@@ -37,6 +37,7 @@ _URL = "https://ipwho.is/{ip}?fields=success,latitude,longitude,city,region,coun
 _MIN_INTERVAL = 0.8   # seconds between requests (be polite to the free API)
 _MAX_BODY = 64 * 1024  # a location object is ~300 bytes; anything near this is wrong
 _RETRY_S = 60.0       # after a failed lookup, wait this long before asking again
+_UNSURE_RETRY_S = 3600.0   # ...and this long after a reply that wasn't an answer
 _KEEP_S = 30 * 86400  # an answer is asked again after this long
 _DAILY_CAP = 500      # requests a day the service replied to, whatever is being monitored
 _BACKOFF_429_S = 3600.0
@@ -59,6 +60,15 @@ class LookupFailed(Exception):
 
 class RateLimited(LookupFailed):
     """HTTP 429: the service says we've asked too often."""
+
+
+class NotAnAnswer(LookupFailed):
+    """A reply that says nothing recognizable about the address: JSON, but
+    not the service's "success" with its fields. Its message about a used-up
+    allowance looks like this, and so does a filter's block page, so it is
+    never remembered as "no location": that kept a router blank for 30 days.
+    What the service really sends at its limit isn't known, and isn't
+    something to find out by asking it."""
 
 
 @dataclass(slots=True)
@@ -298,7 +308,6 @@ class GeoResolver:
             self._stop.wait(_MIN_INTERVAL)
 
     def _process(self, ip: str) -> None:
-        answered = True
         try:
             info = self._lookup(ip)
         except RateLimited:
@@ -310,29 +319,31 @@ class GeoResolver:
                 self.failures += 1
             self._q.put(ip)
             return
-        except LookupFailed as exc:
+        except Exception as exc:
             # Not an answer about this address. Caching it as "no location"
             # left every hop looked up while offline blank until restart, with
             # the failure counter still at 0. Count it, and let a later redraw
             # ask again once the back-off has passed.
+            if not isinstance(exc, LookupFailed):
+                # A reply _lookup didn't expect. This thread is started once
+                # and never restarted, so nothing a third party sends may end
+                # lookups for the session (silently: nothing is watching it).
+                exc = NotAnAnswer(repr(exc), replied=True)
             if exc.replied:
                 self._count(answered=False)
+            unsure = isinstance(exc, NotAnAnswer)
             with self._lock:
                 self.failures += 1
                 self._seen.discard(ip)
-                self._retry_at[ip] = time.monotonic() + _RETRY_S
-            self._fruitless_again("the lookup service gave an error" if exc.replied
+                # An hour, not a minute, for a reply that wasn't an answer:
+                # if that is how the service says it knows nothing of this
+                # one address, asking every minute would use up the day.
+                self._retry_at[ip] = time.monotonic() + (_UNSURE_RETRY_S if unsure else _RETRY_S)
+            self._fruitless_again("the lookup service's replies aren't answers (its limit, or a filter?)"
+                                  if unsure else "the lookup service gave an error" if exc.replied
                                   else "can't reach the lookup service")
             return
-        except Exception:
-            # This thread is started once and never restarted, so anything
-            # that escapes _lookup ends geolocation for the rest of the
-            # session -- silently, because nothing is watching it. One
-            # malformed reply from a third party must not cost the feature.
-            info, answered = None, False
-            with self._lock:
-                self.failures += 1
-        self._count(answered)
+        self._count(answered=True)
         self._fruitless = 0
         with self._lock:
             self.cache[ip] = info
@@ -340,6 +351,8 @@ class GeoResolver:
             self._dirty = True
 
     def _lookup(self, ip: str) -> GeoInfo | None:
+        """The service's answer for ``ip``: None when it answered and has no
+        position. Raises LookupFailed for anything that isn't its answer."""
         try:
             # The canonical form ipaddress gives, never the string as it
             # came in: a loaded session's address could carry "/" or "%".
@@ -367,9 +380,12 @@ class GeoResolver:
             raise LookupFailed(str(exc), replied=True) from exc
         # json.loads returns whatever the body held: a captive portal, a proxy
         # error page or a CDN interstitial can all be valid JSON that is not an
-        # object. Only an object has the fields below.
+        # object. Only an object has the fields below, and only the service's
+        # own "success" makes it an answer about this address.
         if not isinstance(data, dict) or not data.get("success"):
-            return None
+            raise NotAnAnswer("no \"success\" in the reply", replied=True)
+        # From here it is the service's answer. One with no usable position
+        # is its "no location" for this address, and is remembered.
         try:
             conn = data.get("connection") or {}
             if not isinstance(conn, dict):
