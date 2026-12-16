@@ -79,7 +79,6 @@ def _csv_num(v: Optional[float]) -> str:
     return "" if v is None else f"{v:.1f}"
 
 
-
 _SHORT_REASONS = (("Cannot resolve", "Name not found"), ("No route", "No network route"),
                   ("No reply", "Nothing answers"), ("Source IP", "Source address not on this PC"))
 
