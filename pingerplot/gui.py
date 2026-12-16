@@ -177,7 +177,17 @@ class App:
         # a path in it made the elevated app create, append to and (at 25 MB)
         # rename a file wherever that program chose (the 2026-11-05 review, M1).
         self._elevated = winplatform.is_elevated()
+        # What the file held, to write back on save: not using the paths left
+        # them blank here, and the first save of one session as administrator
+        # wiped every saved log path (the 2026-12-16 review, D6).
+        self._kept_log_path = None
+        self._kept_target_logs: Dict[str, object] = {}
         if self._elevated:
+            self._kept_log_path = self._settings.get("log_path")
+            saved = self._settings.get("target_options")
+            saved = saved if isinstance(saved, dict) else {}
+            self._kept_target_logs = {name: opts["log_path"] for name, opts in saved.items()
+                                      if isinstance(opts, dict) and opts.get("log_path")}
             self.defaults["log_path"].set("")
         # Saved a second after any change, not only on hide or quit: a Windows
         # Update restart overnight, or a crash, lost every target added or
@@ -1208,6 +1218,14 @@ class App:
         # gave every target the same values.
         data["target_options"] = {n: m.start_options() for n, m in self._monitors.items()
                                   if n not in self._loaded}
+        if self._elevated:
+            # Only written back, never opened: a path set in this session is
+            # the one saved, and an empty box here means "not used", not "off".
+            if not data.get("log_path") and self._kept_log_path:
+                data["log_path"] = self._kept_log_path
+            for name, opts in data["target_options"].items():
+                if not opts.get("log_path") and name in self._kept_target_logs:
+                    opts["log_path"] = self._kept_target_logs[name]
         settings.save(data)
 
     # --- the history -------------------------------------------------------
