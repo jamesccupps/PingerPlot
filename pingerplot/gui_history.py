@@ -651,7 +651,11 @@ class HistoryPage(ttk.Frame):
             self._refresh_job = self.after(LIVE_REFRESH_MS, self._tick)
         self.data = data
         live = set(self.app._monitors) - set(self.app._loaded)
-        self.target_box.configure(values=sorted(set(data["targets"]) | live))
+        targets = sorted(set(data["targets"]) | live)
+        # An IPv6 address (up to 39 characters) takes about 36 of the box's
+        # 30: only a list holding one widens it, as at the window's
+        # narrowest the bar has no room to spare.
+        self.target_box.configure(values=targets, width=36 if any(":" in t for t in targets) else 30)
         if data["target"] and self.target_var.get() != data["target"]:
             self.target_var.set(data["target"])
         self.later_btn.state(["disabled"] if self.until is None else ["!disabled"])

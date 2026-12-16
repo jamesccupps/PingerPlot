@@ -204,3 +204,14 @@ def test_an_ipv4_history_keeps_its_address_width(app, monkeypatch):
     monkeypatch.setattr(page.hops_tree, "winfo_width", lambda: 2000)
     page._fit_router_column()
     assert int(page.hops_tree.column("router", "width")) == app.s(130)
+
+
+def test_the_history_target_picker_holds_an_ipv6_target(app):
+    """30 characters cut an IPv6 target (up to 39) off; only a list with
+    one in it widens the box, as at the narrowest window the bar has no
+    room to spare."""
+    page = _history_page(app, "v4.example.net", ["192.0.2.1", "192.0.2.9"])
+    assert int(page.target_box.cget("width")) == 30
+    target = "2001:db8:5555:6666:7777:8888:9999:aaaa"
+    page = _history_page(app, target, [target])
+    assert int(page.target_box.cget("width")) * app._text_px("0") >= app._text_px(target)
