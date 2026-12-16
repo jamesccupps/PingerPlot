@@ -89,9 +89,18 @@ RECOVERING = " (recovering)"
 # an unreachable host, which is the wrong answer in the most common diagnostic
 # case ("the service is down but the box is fine"). Shortening the window with
 # TCP_MAXRT does not help: it replaces WSAECONNREFUSED with WSAETIMEDOUT and
-# destroys the very distinction the probe exists to draw. So we wait it out.
+# destroys the very distinction the probe exists to draw. Probes that are one
+# SYN each (tcpudp._one_syn) hear the RST at once; only a Windows where that
+# option doesn't take still waits it out.
 MAX_TIMEOUT_MS = 10_000      # the Settings field's own ceiling
 TCP_REFUSAL_FLOOR_MS = 3000
+
+
+def tcp_refusal_is_slow() -> bool:
+    """Whether a closed TCP port takes Windows' ~2 s to show here, so TCP
+    mode can't wait less than TCP_REFUSAL_FLOOR_MS. Elsewhere the RST is
+    reported when it arrives."""
+    return sys.platform == "win32" and not tcpudp.one_syn_supported()
 MAX_LOAD_HISTORY = 50_000  # cap a loaded session's per-hop ring buffer (DoS guard)
 MAX_LOG_BYTES = 25 * 1024 * 1024  # roll the probe CSV past ~25 MB (one backup kept)
 LOG_ROTATE_RETRY_S = 60.0  # after a failed rollover, keep appending this long before retrying
@@ -583,7 +592,8 @@ class Monitor:
         self._payload = _build_payload(self.packet_size)
         self.timeout_note = ""
         self.needs_admin = False
-        if self.packet_type == "tcp" and self.timeout_ms < TCP_REFUSAL_FLOOR_MS:
+        if (self.packet_type == "tcp" and self.timeout_ms < TCP_REFUSAL_FLOOR_MS
+                and tcp_refusal_is_slow()):
             # Raise it rather than let the probe report a closed port as an
             # unreachable host. Silently overriding a setting the user typed
             # would be its own bug, so record why for the status line.
@@ -597,7 +607,7 @@ class Monitor:
         if self.interval * 1000 < self.timeout_ms:
             # A round waits for every hop, so a silent one holds it to the reply
             # timeout and the next starts straight after. Silent hops are the
-            # norm on real paths, and in TCP mode the floor above sets that
+            # norm on real paths, and in TCP mode the floor above may set that
             # timeout to 3 s whatever the user typed: say why "every 1 s" isn't.
             self.interval_note = (
                 f"probing every {self.interval:g} s, but each round waits up to "

@@ -20,7 +20,12 @@ distinction the probe exists to make:
     default            except  SO_ERROR=10061  after 2044ms
     TCP_MAXRT=1        except  SO_ERROR=10060  after  508ms
 
-So the only correct move is to wait it out, and to make sure the engine does.
+So the only correct move was to wait it out, and to make sure the engine did.
+
+2026-12: SIO_TCP_INITIAL_RTO with no SYN resends (tcpudp._one_syn) does what
+TCP_MAXRT couldn't: the RST is reported when it arrives, still as 10061
+(0.1 ms on loopback). The floor now applies only on a Windows where that
+option doesn't take; the tests below that need it pretend to be one.
 """
 import select
 import socket
@@ -73,6 +78,12 @@ def test_the_floor_exceeds_the_measured_refusal_delay():
 
 # --- what the engine does with the setting ---------------------------------
 
+@pytest.fixture
+def slow_refusal(monkeypatch):
+    """A Windows where TCP probes can't be one SYN each."""
+    monkeypatch.setattr(monitor, "tcp_refusal_is_slow", lambda: True)
+
+
 def _started(**kw):
     """Apply start()'s clamping without launching the worker thread."""
     m = Monitor()
@@ -82,7 +93,7 @@ def _started(**kw):
     return m
 
 
-def test_tcp_timeout_is_raised_to_the_floor():
+def test_tcp_timeout_is_raised_to_the_floor(slow_refusal):
     m = _started(packet_type="tcp", timeout_ms=1000, port=80)
     try:
         assert m.timeout_ms >= monitor.TCP_REFUSAL_FLOOR_MS
@@ -109,7 +120,7 @@ def test_other_modes_keep_the_timeout_they_were_given(ptype):
         m.shutdown()
 
 
-def test_the_adjustment_is_visible_to_the_user():
+def test_the_adjustment_is_visible_to_the_user(slow_refusal):
     """Silently overriding a setting the user typed is its own bug. The status
     line has to say the timeout was raised and why."""
     m = _started(packet_type="tcp", timeout_ms=1000, port=80)
@@ -145,11 +156,12 @@ def test_a_closed_port_reads_as_reached_at_the_engine_default(monkeypatch):
 
 
 @WINDOWS_ONLY
-def test_the_old_default_really_did_get_it_wrong():
+def test_the_old_default_really_did_get_it_wrong(monkeypatch):
     """Pins the defect itself, so the floor can never be quietly removed as
-    'probably unnecessary'."""
+    'probably unnecessary' for a Windows where the one-SYN option doesn't take."""
+    monkeypatch.setattr(tcpudp, "_one_syn", lambda sock, timeout_ms: False)
     r = tcpudp.probe("127.0.0.1", 64, 1000, "tcp", closed_tcp_port(), "127.0.0.1")
     assert not r.reached, (
-        "1000 ms now resolves a refused connect — re-measure the window and "
-        "revisit whether the floor is still needed"
+        "1000 ms now resolves a refused connect without the option — re-measure "
+        "the window and revisit whether the floor is still needed"
     )

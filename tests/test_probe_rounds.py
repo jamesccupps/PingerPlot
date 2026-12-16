@@ -244,16 +244,16 @@ def test_a_refusing_destination_is_not_a_timeout(capture, monkeypatch):
     test_tcp_round_treats_a_refused_port_as_reached, which exercises the serial
     fallback, this goes through the parallel round's SO_ERROR branch.
 
-    4000 ms, not 2000: Windows does not surface the RST until it has finished
-    retransmitting the SYN, ~2 s measured. That is what TCP_REFUSAL_FLOOR_MS
-    exists for, and a shorter timeout here reads as a timeout, not a refusal."""
+    4000 ms, not 2000: without the one-SYN option (tcpudp._one_syn) Windows
+    does not surface the RST until it has finished retransmitting the SYN,
+    ~2 s measured, and a shorter timeout there reads as a timeout."""
     capture.install(monkeypatch, tcpudp)
     port = closed_tcp_port()
     res = tcpudp.probe_path("127.0.0.1", [1], timeout_ms=4000, mode="tcp",
                             port=port, local_ip="127.0.0.1")
     assert res[1].status == icmp.TCP_REFUSED, "a refusal is neither a timeout nor a connection"
     assert res[1].reached, "a refusal means the destination answered"
-    assert res[1].rtt_ms is None, "and the ~2 s Windows takes to report it is not a round trip"
+    assert res[1].rtt_ms is None, "a refusal is a failed check, not a round trip"
 
 
 def test_probe_path_falls_back_to_serial_without_a_capture_socket(monkeypatch):

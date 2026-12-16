@@ -25,7 +25,8 @@ def test_the_alert_window_fits_the_history():
     assert _started(alert_window=20).alert_window == 20
 
 
-def test_tcp_keeps_its_floor_under_the_ceiling():
+def test_tcp_keeps_its_floor_under_the_ceiling(monkeypatch):
+    monkeypatch.setattr(monitor, "tcp_refusal_is_slow", lambda: True)
     m = Monitor()
     m.start("127.0.0.1", interval=0.5, packet_type="tcp", final_hop_only=True, timeout_ms=500)
     m.shutdown()

@@ -6,6 +6,7 @@ raised to at least 3 s (TCP_REFUSAL_FLOOR_MS), so "probe every 1 s" ran every
 3 s: a NetSentinel capture showed one target's TTL-1 probes exactly 3.0 s
 apart. The setting did nothing and nothing said so.
 """
+import sys
 import time
 
 import pytest
@@ -26,7 +27,13 @@ def _started(**kw):
     return m
 
 
-def test_a_tcp_interval_under_the_floor_is_explained():
+@pytest.fixture
+def slow_refusal(monkeypatch):
+    """A Windows where TCP probes can't be one SYN each (tcpudp._one_syn)."""
+    monkeypatch.setattr(monitor, "tcp_refusal_is_slow", lambda: True)
+
+
+def test_a_tcp_interval_under_the_floor_is_explained(slow_refusal):
     m = _started(packet_type="tcp", port=80, interval=1.0, timeout_ms=1000)
     try:
         note = m.interval_note
@@ -73,3 +80,19 @@ def test_the_note_goes_to_the_events_tab():
         assert {e.kind for e in found} == {"info"}, "a note must not beep or fire a webhook"
     finally:
         m.shutdown()
+
+
+def test_tcp_keeps_the_timeout_typed_where_a_refusal_shows_at_once(monkeypatch):
+    """One SYN per probe hears the RST when it arrives: the 3 s floor, and
+    the rounds it slowed to every 3 s, are only for a Windows without it."""
+    monkeypatch.setattr(monitor, "tcp_refusal_is_slow", lambda: False)
+    m = _started(packet_type="tcp", port=80, interval=1.0, timeout_ms=1000)
+    try:
+        assert m.timeout_ms == 1000 and m.timeout_note == "" and m.interval_note == ""
+    finally:
+        m.shutdown()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("win"), reason="Windows' SYN resending")
+def test_this_windows_needs_no_floor():
+    assert not monitor.tcp_refusal_is_slow()

@@ -197,8 +197,9 @@ def build_option_form(parent, look, ov: OptionVars, browse_log: Callable[[], Non
                 _spin(look, ov["port"], 1, 65535))
     setting_row(card, look, "Probe every (seconds)", "", _spin(look, ov["interval"], 0.5, 60, 0.5))
     setting_row(card, look, "Reply timeout (ms)",
-                f"TCP waits at least {monitor.TCP_REFUSAL_FLOOR_MS} ms: Windows takes about 2 s to "
-                "report a closed port, and a shorter wait can't tell one from an unreachable host.",
+                (f"TCP waits at least {monitor.TCP_REFUSAL_FLOOR_MS} ms: Windows takes about 2 s to "
+                 "report a closed port, and a shorter wait can't tell one from an unreachable host.")
+                if monitor.tcp_refusal_is_slow() else "",
                 _spin(look, ov["timeout_ms"], 100, 10000, 100))
     setting_row(card, look, "Maximum hops", "", _spin(look, ov["max_hops"], 1, 64))
     setting_row(card, look, "Packet size (bytes)", "", _spin(look, ov["packet_size"], 0, 1472, 8))
