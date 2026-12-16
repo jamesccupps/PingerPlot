@@ -1363,6 +1363,41 @@ def test_a_readers_query_can_be_stopped_from_another_thread(tmp_path):
         reader.close()
 
 
+def test_a_clock_far_ahead_for_a_moment_deletes_nothing(tmp_path):
+    """A clock 400 days ahead during one hourly clean-up deleted everything."""
+    clock = Clock()
+    rec = _rec(tmp_path, clock)
+    run = rec.begin_run("t", "icmp", None, {})
+    for days in range(300, 0, -1):
+        rec.event(run, T0 - days * 86400, "alert", "x")
+    rec.end_run(run)
+    rec.close()
+    passed = [5000.0]
+    cleaner = Recorder(tmp_path, clock=clock)
+    cleaner._steady = lambda: passed[0]
+    db = sqlite3.connect(cleaner.path, isolation_level=None)
+
+    def events():
+        return db.execute("SELECT count(*) FROM events").fetchone()[0]
+    try:
+        cleaner._maintain(db)
+        assert events() == 300
+        clock.t, passed[0] = T0 + 400 * 86400, passed[0] + 3600       # an hour later, by the clock 400 days
+        cleaner._maintain(db)
+        assert events() == 300, "nothing deleted by a clock that's wrong"
+        assert "moved 400 days further than the time that has passed" in cleaner.problem
+        cleaner._maintain(db)
+        assert cleaner.problem_seq == 1, "said once"
+        clock.t, passed[0] = T0 + 7200, passed[0] + 3600              # put right
+        cleaner._maintain(db)
+        assert events() == 300 and "agrees again" in cleaner.problem
+        clock.t, passed[0] = T0 + 100 * 86400, passed[0] + 100 * 86400   # 100 days that really passed
+        cleaner._maintain(db)
+        assert events() == 265, "past 365 days old: the 35 oldest"
+    finally:
+        db.close()
+
+
 def test_each_routers_jitter_is_its_own(tmp_path):
     """Two steady routers taking turns at one hop, 10 and 30 ms: each showed
     20 ms of jitter, the difference between them."""

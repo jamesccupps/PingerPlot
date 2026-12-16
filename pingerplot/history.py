@@ -72,6 +72,7 @@ _RUN_ITEMS = ("begin", "target_ip", "route", "end", "name", "clear",   # never d
 RETENTION = ("probe_days", "summary_days", "event_days", "max_mb")
 _REOPEN_S = (20.0, 300.0)  # a file that can't be opened is tried again: first after, at most every
 _MAINTAIN_EVERY_S = 3600  # retention and the size cap, hourly (and at open)
+_CLOCK_AHEAD_S = 86400.0  # the clock this far ahead of the time that passed: nothing deleted by age
 _CAP_TABLES = (("probes", "t"), ("minutes", "minute"), ("events", "t"))
 # What a row takes on disk, its index entries included, as measured on a
 # real history (2026-12): what the size cap weighs the tables by. Events
@@ -266,6 +267,19 @@ def age_text(seconds: float) -> str:
     return f"{days:.1f} days" if days < 10 else f"{days:.0f} days"
 
 
+def _steady() -> float:
+    """Time that has passed, to check the wall clock against: the clock
+    that counts a suspend too where there is one (Linux's boot time; its
+    monotonic clock stops while suspended), else the monotonic clock."""
+    boot = getattr(time, "CLOCK_BOOTTIME", None)
+    if boot is not None:
+        try:
+            return time.clock_gettime(boot)
+        except OSError:
+            pass
+    return time.monotonic()
+
+
 def _recorded_until(db: sqlite3.Connection, run: int, started: float,
                     recent: Optional[float] = None, whole: bool = False) -> float:
     """Where a run's record ends: its last probe where probes are kept,
@@ -394,6 +408,9 @@ class Recorder:
         self._off_reason = ""      # why the file couldn't be opened, while it can't
         self._damage: Optional[BaseException] = None   # a damaged file not yet set aside
         self._capped_told: set = set()   # kinds of data the size limit was said to be deleting
+        self._steady = _steady
+        self._aged_at: Optional[Tuple[float, float]] = None   # the last age clean-up: (clock, _steady)
+        self._clock_told = False         # the clean-up is held for a clock that jumped, and said so
         # A run's handle is issued here, not by the database: waiting for a
         # row id would block the monitor whenever the writer is busy (an
         # hourly clean-up of a large file), and a run that gave up waiting
@@ -1198,22 +1215,47 @@ class Recorder:
             published = {}
         return normalize({**self.options, **{k: published[k] for k in self._follow if k in published}})
 
+    def _clock_agrees(self, now: float) -> bool:
+        """Whether the clock has moved no further than the time that passed
+        since the last clean-up by age (give or take a day). Cleaned up by a
+        clock that was 400 days ahead for a moment, the history lost
+        everything. Until it agrees again (or the program restarts: the
+        time that passed is only known within one run of it), nothing is
+        deleted for its age; the size limit still applies."""
+        steady = self._steady()
+        mark = self._aged_at
+        ahead = 0.0 if mark is None else (now - mark[0]) - (steady - mark[1])
+        if ahead <= _CLOCK_AHEAD_S:
+            self._aged_at = (now, steady)
+            if self._clock_told:
+                self._clock_told = False
+                self._report("The clock agrees again with the time that has passed: the history is "
+                             "cleaned up as usual.", kind="info")
+            return True
+        if not self._clock_told:
+            self._clock_told = True
+            self._report(f"The clock moved {age_text(ahead)} further than the time that has passed "
+                         f"since the history was last cleaned up. Nothing is deleted for its age until "
+                         f"the clock is right again, or PingerPlot restarts.")
+        return False
+
     def _maintain(self, db: sqlite3.Connection) -> None:
         now = self._clock()
         try:
             o = self._retention(db)
-            db.execute("BEGIN")
-            db.execute("DELETE FROM probes WHERE t < ?", (now - o["probe_days"] * 86400,))
-            db.execute("DELETE FROM minutes WHERE minute < ?",
-                       (int((now - o["summary_days"] * 86400) // 60),))
-            db.execute("DELETE FROM events WHERE t < ?", (now - o["event_days"] * 86400,))
-            # Route history is tiny; it lives as long as the events about it.
-            db.execute("DELETE FROM segments WHERE end IS NOT NULL AND end < ?",
-                       (now - o["event_days"] * 86400,))
-            db.execute("DELETE FROM routes WHERE id NOT IN (SELECT route FROM segments)")
-            keep = max(o["probe_days"], o["summary_days"], o["event_days"]) * 86400
-            db.execute("DELETE FROM runs WHERE ended IS NOT NULL AND ended < ?", (now - keep,))
-            db.execute("COMMIT")
+            if self._clock_agrees(now):
+                db.execute("BEGIN")
+                db.execute("DELETE FROM probes WHERE t < ?", (now - o["probe_days"] * 86400,))
+                db.execute("DELETE FROM minutes WHERE minute < ?",
+                           (int((now - o["summary_days"] * 86400) // 60),))
+                db.execute("DELETE FROM events WHERE t < ?", (now - o["event_days"] * 86400,))
+                # Route history is tiny; it lives as long as the events about it.
+                db.execute("DELETE FROM segments WHERE end IS NOT NULL AND end < ?",
+                           (now - o["event_days"] * 86400,))
+                db.execute("DELETE FROM routes WHERE id NOT IN (SELECT route FROM segments)")
+                keep = max(o["probe_days"], o["summary_days"], o["event_days"]) * 86400
+                db.execute("DELETE FROM runs WHERE ended IS NOT NULL AND ended < ?", (now - keep,))
+                db.execute("COMMIT")
             self._say_capped(db, self._cap(db, o["max_mb"] * 1024 * 1024), o)
             db.execute("PRAGMA incremental_vacuum")
         except sqlite3.Error as exc:
