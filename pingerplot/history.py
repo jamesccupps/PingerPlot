@@ -61,9 +61,15 @@ _LIMITS = {"probe_days": (1, 365), "summary_days": (1, 3650), "event_days": (1, 
            "max_mb": (50, 100_000)}
 
 _BATCH = 2000             # items per transaction at most
+_BUSY_S = 10.0            # how long a statement waits for the other program's lock
+_REOPEN_S = (20.0, 300.0)  # a file that can't be opened is tried again: first after, at most every
 _MAINTAIN_EVERY_S = 3600  # retention and the size cap, hourly (and at open)
 NO_REPLY = 0              # addrs id for a probe nobody answered
 MAX_QUEUED = 100_000      # probes/events waiting for the writer (~4 h of one 15-hop target)
+
+
+class _Damaged(sqlite3.DatabaseError):
+    """Damage this module found by itself, not SQLite."""
 
 
 def _schema(value) -> int:
@@ -71,7 +77,47 @@ def _schema(value) -> int:
     try:
         return int(value)
     except (TypeError, ValueError) as exc:
-        raise sqlite3.DatabaseError(f"its schema version reads {value!r}") from exc
+        raise _Damaged(f"its schema version reads {value!r}") from exc
+
+
+def _is_damage(exc: BaseException) -> bool:
+    """Whether an error says the file itself is damaged, so that keeping it
+    aside and starting a new one is the way on. SQLite's "malformed" and
+    "not a database" only: a read-only or locked file, a full disk and an
+    I/O error are a healthy history that can't be written just now."""
+    if isinstance(exc, _Damaged):
+        return True
+    if type(exc) is not sqlite3.DatabaseError:
+        return False                 # OperationalError and the rest
+    code = getattr(exc, "sqlite_errorcode", None)        # Python 3.11 on
+    if code is not None:
+        return code & 0xFF in (11, 26)                   # SQLITE_CORRUPT, SQLITE_NOTADB
+    text = str(exc).lower()
+    return "malformed" in text or "not a database" in text
+
+
+def _wrong_shape(exc: BaseException) -> bool:
+    """At open only: the file is a database, but its tables aren't a
+    history's (SQLite's plain "SQL error": no such column, no such table).
+    It will never open, so it is set aside like a damaged one."""
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    code = getattr(exc, "sqlite_errorcode", None)        # Python 3.11 on
+    if code is not None:
+        return code & 0xFF == 1                          # SQLITE_ERROR
+    text = str(exc).lower()
+    return "no such" in text or "has no column" in text
+
+
+def _why(exc: BaseException) -> str:
+    """What stops the file being written, in words (SQLite's own follow)."""
+    text = str(exc)
+    low = text.lower()
+    for sign, words in (("readonly", "it is read-only"), ("locked", "another program has it locked"),
+                        ("full", "the disk is full"), ("i/o", "the disk reported an error")):
+        if sign in low:
+            return f"{words} ({text})"
+    return text
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta(key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -225,6 +271,26 @@ def open_recorder(saved: dict, program: str) -> Optional["Recorder"]:
     return Recorder(options=options, program=program).start()
 
 
+class _Backoff:
+    """When to try something again: after ``first`` seconds, doubling to
+    ``most``."""
+
+    def __init__(self, first: float, most: float) -> None:
+        self.first, self.most = first, most
+        self.wait = 0.0
+        self.at = 0.0
+
+    def failed(self) -> None:
+        self.wait = min(self.most, self.wait * 2) if self.wait else self.first
+        self.at = time.monotonic() + self.wait
+
+    def reset(self) -> None:
+        self.wait = 0.0
+
+    def due(self) -> bool:
+        return time.monotonic() >= self.at
+
+
 class _Minute:
     """Accumulates one (run, minute, ttl, responder) row."""
     __slots__ = ("sent", "recv", "rtt_sum", "rtt_min", "rtt_max", "jit_sum", "jit_n")
@@ -259,6 +325,8 @@ class Recorder:
         self.problem_seq = 0       # bumped with each new problem
         self._closed = False
         self._dropping = False     # probes are being dropped (see _put_bulk)
+        self._off_reason = ""      # why the file couldn't be opened, while it can't
+        self._damage: Optional[BaseException] = None   # a damaged file not yet set aside
         # A run's handle is issued here, not by the database: waiting for a
         # row id would block the monitor whenever the writer is busy (an
         # hourly clean-up of a large file), and a run that gave up waiting
@@ -376,11 +444,22 @@ class Recorder:
             self._q.put(("end", run, self._clock()))
 
     # --- the writer thread --------------------------------------------------
-    def _open(self) -> Optional[sqlite3.Connection]:
+    def _off(self, text: str) -> None:
+        """Say why nothing is being recorded, once: the open is tried again
+        every few minutes, and the same reason each time is no news."""
+        if text != self._off_reason:
+            self._off_reason = text
+            self._report(text)
+
+    def _open(self, damaged: Optional[BaseException] = None) -> Optional[sqlite3.Connection]:
+        """The database, ready to write, or None with the reason reported
+        (the write loop then tries again later). ``damaged``: the error that
+        showed the file to be damaged, when a write met it."""
+        again = "PingerPlot will try again every few minutes"
         try:
             self.folder.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
-            self._report(f"History recording is off: can't create {self.folder} ({exc})")
+            self._off(f"History recording is off: can't create {self.folder} ({exc})")
             return None
         # Never write through a link. Run as administrator (which full TCP/UDP
         # traceroute needs), PingerPlot would otherwise create and rewrite
@@ -388,12 +467,26 @@ class Recorder:
         # here points: the reason the elevated app ignores a saved log path.
         for path in (self.folder, self.path):
             if _is_link(path):
-                self._report(f"History recording is off: {path} is a link or junction, "
-                             f"and PingerPlot won't write through one")
+                self._off(f"History recording is off: {path} is a link or junction, "
+                          f"and PingerPlot won't write through one")
                 return None
+        damaged = damaged or self._damage
+        kept = ""               # what became of a damaged file, for the report
         for attempt in (1, 2):
+            if damaged is not None:
+                # Damaged: keep it for whoever wants to recover it, start afresh.
+                self._damage = damaged
+                aside = self._set_aside()
+                if aside is None:
+                    self._off(f"The history database is damaged ({damaged}) and can't be moved "
+                              f"aside while another program has it open. Recording is off; "
+                              f"{again}.")
+                    return None
+                kept = f"The history database was damaged ({damaged}). It was kept as {aside.name}"
+                damaged = self._damage = None
+            db = None
             try:
-                db = sqlite3.connect(self.path, timeout=10, isolation_level=None,
+                db = sqlite3.connect(self.path, timeout=_BUSY_S, isolation_level=None,
                                      check_same_thread=False)
                 # No integrity check here: on a 1 GB file it takes seconds. A
                 # file that isn't a database fails on the first statement
@@ -407,15 +500,22 @@ class Recorder:
                 db.execute("PRAGMA auto_vacuum = INCREMENTAL")
                 db.execute("PRAGMA journal_mode = WAL")
                 db.execute("PRAGMA synchronous = NORMAL")
-                db.executescript(_SCHEMA)
-                version = db.execute("SELECT value FROM meta WHERE key='schema'").fetchone()
-                if version is None:
-                    db.execute("INSERT INTO meta VALUES('schema', ?)", (str(SCHEMA_VERSION),))
-                elif _schema(version[0]) > SCHEMA_VERSION:
+                # Before anything is made in it: a newer PingerPlot's file
+                # gets none of this version's tables (and is never taken for
+                # a damaged one because they don't fit it).
+                version = None
+                if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                              "AND name='meta'").fetchone():
+                    version = db.execute("SELECT value FROM meta WHERE key='schema'").fetchone()
+                if version is not None and _schema(version[0]) > SCHEMA_VERSION:
                     db.close()
-                    self._report(f"History recording is off: {self.path} was written by a newer "
-                                 f"PingerPlot (schema {version[0]})")
+                    self._off(f"History recording is off: {self.path} was written by a newer "
+                              f"PingerPlot (schema {version[0]})")
                     return None
+                db.executescript(_SCHEMA)
+                if version is None:
+                    db.execute("INSERT OR IGNORE INTO meta VALUES('schema', ?)",
+                               (str(SCHEMA_VERSION),))
                 db.execute("INSERT OR IGNORE INTO addrs(id, addr) VALUES(?, '')", (NO_REPLY,))
                 # Router names came after the first files were made: add the
                 # column to a file that doesn't have it.
@@ -423,19 +523,33 @@ class Recorder:
                 if "name" not in cols:
                     db.execute("ALTER TABLE addrs ADD COLUMN name TEXT")
                 self._close_abandoned(db)
-                return db
-            except sqlite3.DatabaseError as exc:
-                try:
-                    db.close()
-                except Exception:
-                    pass
-                if attempt == 2 or not self.path.exists():
-                    self._report(f"History recording is off: can't open {self.path} ({exc})")
-                    return None
-                # Damaged: keep it for whoever wants to recover it, start afresh.
-                aside = self._set_aside()
-                self._report(f"The history database was damaged ({exc}). It was kept as "
-                             f"{aside.name} and a new one started.")
+            except sqlite3.Error as exc:
+                if db is not None:
+                    try:
+                        db.close()
+                    except sqlite3.Error:
+                        pass
+                if (attempt == 1 and not kept and (_is_damage(exc) or _wrong_shape(exc))
+                        and self.path.exists()):
+                    damaged = exc
+                    continue
+                # Anything else is a history that can't be written just now:
+                # read-only, locked by the other program for longer than a
+                # statement waits, on a full or failing disk. Set aside as
+                # "damaged", a healthy file's whole record vanished from the
+                # History page (2026-12 review, B2).
+                if kept:
+                    self._off(f"{kept}, but a new one couldn't be started: {_why(exc)}. {again}.")
+                else:
+                    self._off(f"History recording is off: can't open {self.path}: {_why(exc)}. "
+                              f"The file was left as it is, and {again}.")
+                return None
+            if kept:
+                self._report(f"{kept} and a new one started.")
+            elif self._off_reason:
+                self._report("History recording is on again.", kind="info")
+            self._off_reason = ""
+            return db
         return None
 
     def _close_abandoned(self, db: sqlite3.Connection) -> None:
@@ -477,10 +591,19 @@ class Recorder:
             logging.getLogger("pingerplot.history").warning(
                 "couldn't close the runs left open last time (%s)", exc)
 
-    def _set_aside(self) -> Path:
+    def _set_aside(self) -> Optional[Path]:
+        """Move the damaged file out of the way, its write-ahead log with
+        it. None when it can't be moved: on Windows, for as long as any
+        program has it open."""
         stamp = time.strftime("%Y%m%d-%H%M%S")
         aside = self.path.with_name(f"{DB_NAME}.damaged-{stamp}")
-        for suffix in ("", "-wal", "-shm"):
+        try:
+            os.replace(self.path, aside)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            return None
+        for suffix in ("-wal", "-shm"):
             src = Path(str(self.path) + suffix)
             if src.exists():
                 try:
@@ -499,6 +622,9 @@ class Recorder:
 
     def _write_loop(self) -> None:
         db = self._open()
+        reopen = _Backoff(*_REOPEN_S)      # for a file that couldn't be opened
+        if db is None:
+            reopen.failed()
         addr_ids: Dict[str, int] = {"": NO_REPLY}
         run_ids: Dict[int, int] = {}      # handle -> runs.id
         open_seg: Dict[int, Tuple[int, int]] = {}   # runs.id -> (segment rowid, route id)
@@ -662,6 +788,9 @@ class Recorder:
             if db is None:
                 release(batch)
                 closing = any(item[0] == "close" for item in batch)
+                if not closing and reopen.due():
+                    db = self._open()
+                    reopen.failed() if db is None else reopen.reset()
                 continue
             this_minute = int(self._clock() // 60)
             if not batch and not any(k[1] < this_minute for k in minutes):
@@ -734,7 +863,7 @@ class Recorder:
                 except sqlite3.Error:
                     run_ids.clear()
                     open_seg.clear()
-                if type(exc) is sqlite3.DatabaseError:
+                if _is_damage(exc):
                     # The file itself is damaged ("malformed", "not a
                     # database"): every batch would fail from now on. Keep it
                     # aside for recovery and carry on in a new one.
@@ -742,10 +871,8 @@ class Recorder:
                         db.close()
                     except sqlite3.Error:
                         pass
-                    aside = self._set_aside()
-                    self._report(f"The history database was damaged ({exc}). It was kept as "
-                                 f"{aside.name} and a new one started.")
-                    db = self._open()
+                    db = self._open(damaged=exc)
+                    reopen.failed() if db is None else reopen.reset()
                     run_ids.clear()
                     minutes.clear()
                     last_rtt.clear()

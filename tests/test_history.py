@@ -609,3 +609,227 @@ def test_save_now_writes_the_minute_in_progress(tmp_path):
     rec.close()
     (row,) = Reader(tmp_path).minutes("t", T0, T0 + 60)
     assert (row["sent"], row["rtt_sum"], row["jit_n"]) == (2, 12.0, 1)
+
+
+# --- a file that can't be written isn't a damaged file (2026-12 review, B2) ----
+
+def _until(pred, timeout=10.0):
+    end = time.monotonic() + timeout
+    while time.monotonic() < end:
+        if pred():
+            return True
+        time.sleep(0.02)
+    return False
+
+
+def _said(rec, words, timeout=10.0):
+    """Wait for the recorder to report something containing ``words``. Each
+    look also wakes the writer, which only retries an open when it wakes."""
+    return _until(lambda: (rec.flush(timeout=0.2), words in rec.problem)[1], timeout)
+
+
+def _healthy(folder):
+    rec = _rec(folder)
+    run = rec.begin_run("old", "icmp", None, {})
+    rec.event(run, T0, "info", "recorded before")
+    rec.end_run(run)
+    rec.close()
+
+
+def _set_aside_files(folder):
+    return list(folder.glob(history.DB_NAME + ".damaged-*"))
+
+
+class _Faulty:
+    """Stands in for the recorder's connection and fails when told to, as
+    SQLite would: a full disk and a damaged page can't be had on demand."""
+
+    def __init__(self, real, fault):
+        self._real, self._fault = real, fault
+
+    def execute(self, sql, *args):
+        self._fault(sql)
+        return self._real.execute(sql, *args)
+
+    def executemany(self, sql, *args):
+        self._fault(sql)
+        return self._real.executemany(sql, *args)
+
+    def executescript(self, sql):
+        self._fault(sql)
+        return self._real.executescript(sql)
+
+    def close(self):
+        return self._real.close()
+
+
+def _faulty(monkeypatch, fault):
+    real = sqlite3.connect
+
+    def connect(path, *args, **kwargs):
+        db = real(path, *args, **kwargs)
+        # Only the recorder asks for both of these.
+        ours = kwargs.get("isolation_level", 0) is None and kwargs.get("check_same_thread") is False
+        return _Faulty(db, fault) if ours else db
+    monkeypatch.setattr(history.sqlite3, "connect", connect)
+
+
+def test_a_read_only_file_is_left_alone_and_recording_comes_back(tmp_path, monkeypatch):
+    """It was renamed to history.sqlite3.damaged-... and an empty one
+    started: the History page showed nothing of what had been recorded."""
+    import os
+    import stat
+    if hasattr(os, "geteuid") and os.geteuid() == 0:
+        pytest.skip("root writes read-only files")
+    monkeypatch.setattr(history, "_REOPEN_S", (0.05, 0.05))
+    _healthy(tmp_path)
+    path = tmp_path / history.DB_NAME
+    os.chmod(path, stat.S_IREAD)
+    rec = _rec(tmp_path)
+    try:
+        assert _said(rec, "left as it is"), rec.problem
+        assert rec.problem.startswith("History recording is off") and rec.problem_kind == "warn"
+        assert _set_aside_files(tmp_path) == []
+        assert [e["text"] for e in Reader(tmp_path).events()] == ["recorded before"]
+    finally:
+        os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+    assert _said(rec, "on again"), rec.problem
+    assert rec.problem_kind == "info"
+    rec.event(None, T0 + 1, "info", "recorded after")
+    rec.close()
+    assert [e["text"] for e in Reader(tmp_path).events()] == ["recorded before", "recorded after"]
+
+
+def test_a_locked_file_is_left_alone_and_recording_comes_back(tmp_path, monkeypatch):
+    """The other program busy in the file for longer than a statement
+    waits (its hourly clean-up of a big history). The message used to say
+    a new file had been started, and recording stayed off for good."""
+    monkeypatch.setattr(history, "_BUSY_S", 0.2)
+    monkeypatch.setattr(history, "_REOPEN_S", (0.05, 0.05))
+    _healthy(tmp_path)
+    other = _db(tmp_path)
+    other.execute("BEGIN IMMEDIATE")
+    rec = _rec(tmp_path)
+    try:
+        assert _said(rec, "locked"), rec.problem
+        assert "left as it is" in rec.problem and "new one" not in rec.problem
+        assert _set_aside_files(tmp_path) == []
+    finally:
+        other.execute("ROLLBACK")
+        other.close()
+    assert _said(rec, "on again"), rec.problem
+    rec.event(None, T0 + 1, "info", "recorded after")
+    rec.close()
+    assert [e["text"] for e in Reader(tmp_path).events()] == ["recorded before", "recorded after"]
+
+
+def test_a_full_disk_at_open_is_said_once_and_retried(tmp_path, monkeypatch):
+    monkeypatch.setattr(history, "_REOPEN_S", (0.05, 0.05))
+    _healthy(tmp_path)
+    full = [True]
+
+    def fault(sql):
+        if full and sql.startswith("INSERT"):
+            raise sqlite3.OperationalError("database or disk is full")
+    _faulty(monkeypatch, fault)
+    rec = _rec(tmp_path)
+    assert _said(rec, "the disk is full"), rec.problem
+    for _ in range(5):                               # five more tries, the same answer
+        rec.flush(timeout=0.2)
+        time.sleep(0.06)
+    assert rec.problem_seq == 1, "the same reason every few minutes is no news"
+    assert _set_aside_files(tmp_path) == []
+    full.clear()
+    assert _said(rec, "on again"), rec.problem
+    rec.close()
+    assert [e["text"] for e in Reader(tmp_path).events()] == ["recorded before"]
+
+
+def test_a_damaged_file_that_cant_be_moved_isnt_said_to_be_replaced(tmp_path, monkeypatch):
+    """On Windows a file another program has open can't be renamed. The
+    message said "kept as ... and a new one started" all the same."""
+    import os
+    monkeypatch.setattr(history, "_REOPEN_S", (0.05, 0.05))
+    garbage = b"this is not a database" * 100
+    (tmp_path / history.DB_NAME).write_bytes(garbage)
+    held, real = [True], os.replace
+
+    def replace(src, dst):
+        if held and str(src).endswith(history.DB_NAME):
+            raise PermissionError(13, "The process cannot access the file", str(src))
+        return real(src, dst)
+    monkeypatch.setattr(history.os, "replace", replace)
+    rec = _rec(tmp_path)
+    assert _said(rec, "can't be moved aside"), rec.problem
+    assert "new one started" not in rec.problem
+    assert (tmp_path / history.DB_NAME).read_bytes() == garbage and _set_aside_files(tmp_path) == []
+    held.clear()
+    assert _said(rec, "new one started"), rec.problem
+    (aside,) = _set_aside_files(tmp_path)
+    assert aside.read_bytes() == garbage and aside.name in rec.problem
+    rec.event(None, T0, "info", "after the damage")
+    rec.close()
+    assert [e["text"] for e in Reader(tmp_path).events()] == ["after the damage"]
+
+
+def test_damage_met_while_writing_is_set_aside_and_recording_carries_on(tmp_path, monkeypatch):
+    _healthy(tmp_path)
+    hit = [True]
+
+    def fault(sql):
+        if hit and sql.startswith("INSERT INTO events"):
+            hit.clear()
+            raise sqlite3.DatabaseError("database disk image is malformed")
+    _faulty(monkeypatch, fault)
+    rec = _rec(tmp_path)
+    rec.event(None, T0 + 1, "info", "lost with the batch")
+    assert rec.flush()
+    assert _said(rec, "new one started"), rec.problem
+    rec.event(None, T0 + 2, "info", "after the damage")
+    rec.close()
+    (aside,) = _set_aside_files(tmp_path)
+    old = sqlite3.connect(aside)
+    assert [r[0] for r in old.execute("SELECT text FROM events")] == ["recorded before"]
+    old.close()
+    assert [e["text"] for e in Reader(tmp_path).events()] == ["after the damage"]
+
+
+def test_a_newer_file_is_never_taken_for_a_damaged_one(tmp_path):
+    """Its tables needn't fit this version's: the version is read first."""
+    db = _db(tmp_path)
+    db.execute("CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)")
+    db.execute("INSERT INTO meta VALUES('schema', '99')")
+    db.execute("CREATE TABLE runs(id INTEGER PRIMARY KEY, something_new TEXT)")
+    db.close()
+    rec = _rec(tmp_path)
+    rec.flush(timeout=2)
+    rec.close()
+    assert "newer" in rec.problem
+    assert _set_aside_files(tmp_path) == []
+    db = _db(tmp_path)
+    tables = sorted(r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'"))
+    db.close()
+    assert tables == ["meta", "runs"], "none of this version's tables were made in it"
+
+
+@pytest.mark.parametrize("error, damaged", [
+    (sqlite3.DatabaseError("database disk image is malformed"), True),
+    (sqlite3.DatabaseError("file is not a database"), True),
+    (sqlite3.OperationalError("attempt to write a readonly database"), False),
+    (sqlite3.OperationalError("database is locked"), False),
+    (sqlite3.OperationalError("database or disk is full"), False),
+    (sqlite3.OperationalError("disk I/O error"), False),
+    (sqlite3.OperationalError("unable to open database file"), False),
+    (sqlite3.IntegrityError("UNIQUE constraint failed"), False),
+])
+def test_only_corruption_counts_as_damage(error, damaged):
+    assert history._is_damage(error) is damaged
+
+
+def test_the_reason_is_given_in_words():
+    why = history._why
+    assert why(sqlite3.OperationalError("attempt to write a readonly database")).startswith("it is read-only")
+    assert why(sqlite3.OperationalError("database is locked")).startswith("another program has it locked")
+    assert why(sqlite3.OperationalError("database or disk is full")).startswith("the disk is full")
+    assert why(sqlite3.OperationalError("disk I/O error")).startswith("the disk reported an error")
+    assert why(sqlite3.OperationalError("something else")) == "something else"
