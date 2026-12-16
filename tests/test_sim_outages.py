@@ -270,7 +270,7 @@ def test_a_trace_ends_at_a_router_that_reports_unreachable():
     hops, *_ = sim.m.snapshot()
     assert [h.address for h in hops] == [router(1), router(2), router(3)]
     assert sim.events("warn") == [f"{router(3)} reports that {TARGET} can't be reached (host unreachable)"]
-    assert max(path.sent) == 4, "the trace stopped at the first unreachable"
+    assert max(path.sent) == 8, "the trace stopped at the first wave with an unreachable"
 
 
 def _refusing(path):

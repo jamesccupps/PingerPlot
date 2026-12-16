@@ -28,6 +28,7 @@ def _ready(monkeypatch):
 def test_trace_finds_route_and_trims_trailing_timeouts(monkeypatch):
     m = _ready(monkeypatch)
     m.max_hops = 10
+    m._ensure_pools()                   # the trace probes in waves, through the pool
     probes = {1: _ttl("10.0.0.1"), 2: _ttl("10.0.0.2"), 3: _dest()}
     monkeypatch.setattr(m, "_do_probe", lambda ttl, ip_ttl=None: probes.get(ttl, _timeout()))
     assert m._trace(gen=1) == 3
@@ -38,6 +39,7 @@ def test_trace_finds_route_and_trims_trailing_timeouts(monkeypatch):
 def test_trace_returns_zero_on_total_silence(monkeypatch):
     m = _ready(monkeypatch)
     m.max_hops = 5
+    m._ensure_pools()
     monkeypatch.setattr(m, "_do_probe", lambda ttl, ip_ttl=None: _timeout())
     assert m._trace(gen=1) == 0
     m.shutdown()

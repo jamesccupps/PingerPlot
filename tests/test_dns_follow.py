@@ -20,6 +20,7 @@ def _monitor(monkeypatch, target="svc.example.com", recorder=None):
     m.reached_target = True
     m.max_hops = 8
     m._dns_pool = ThreadPoolExecutor(1)
+    m._ensure_pools()           # a followed move is traced in waves, through the probe pool
     monkeypatch.setattr(m, "_maybe_resolve", lambda *a: None)
     if recorder is not None:
         m._rec_runs[1] = recorder.begin_run(target, "icmp", None, {})

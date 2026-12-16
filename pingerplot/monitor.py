@@ -65,6 +65,12 @@ GROW_CONFIRM = 3
 SEARCH_GAP_MAX = 48
 MAX_HOPS_CEILING = 64      # hard cap on max_hops, and so on the probe pool width
 FINAL_HOP_TTL = 255        # TTL used to ping the destination directly
+# The first trace probes this many TTLs at once. One at a time, every silent
+# hop cost a full reply timeout in series: 20 to 30 s before a target that
+# filters pings started, 90 s in TCP. Wider waves would be faster still, but
+# a destination answers every TTL past its distance, so each wave that
+# reaches it sends it up to this many probes more than it needs.
+TRACE_WAVE = 8
 # An alert clears once its measure has been back on the good side for this
 # many alert windows' worth of rounds, at most ALERT_CLEAR_MAX rounds. Raising
 # and clearing on the same threshold made a path that sat near it one alert
@@ -1294,29 +1300,47 @@ class Monitor:
             self._maybe_resolve(ttl, r.address)
 
     def _trace(self, gen: int) -> int:
-        """Walk TTLs upward until the destination answers. Returns route length
-        (the TTL that reached the target), the deepest responding TTL if the
-        destination never replies, or 0 if nothing answered at all."""
+        """Walk TTLs upward, TRACE_WAVE at a time, until a wave reaches the
+        destination or a router reports it unreachable. Returns route length
+        (the lowest TTL that reached the target), the deepest responding TTL
+        if the destination never replies, or 0 if nothing answered at all.
+
+        Each wave's results are taken in TTL order and stop where a probe
+        one at a time would have stopped: the replies from past that point
+        (the destination answers every TTL beyond its distance) are not
+        recorded, as a search's aren't (_extend)."""
         self._round = 0
         reached_ttl = 0
         deepest = 0
-        for ttl in range(1, self.max_hops + 1):
-            if not self._alive(gen):
-                break
+        lo = 1
+        while lo <= self.max_hops and self._alive(gen):
+            hi = min(lo + TRACE_WAVE - 1, self.max_hops)
+            self._set_status(f"Tracing route... hops {lo}-{hi}", gen)
             sent = time.time()
-            r = self._do_probe(ttl)
-            self._apply_probe(ttl, r, gen, sent)
-            if r.responded:
-                deepest = ttl
-            self._set_status(f"Tracing route... hop {ttl}: {(r.responded and r.address) or '*'}", gen)
-            if r.reached:
-                reached_ttl = ttl
+            results = self._gather_range(lo, hi, gen)
+            ended = False
+            for ttl in range(lo, hi + 1):
+                if not self._alive(gen):
+                    break
+                r = results.get(ttl) or icmp.PingResult(icmp.IP_REQ_TIMED_OUT, None, None, False)
+                self._apply_probe(ttl, r, gen, sent)
+                if r.responded:
+                    deepest = ttl
+                self._set_status(f"Tracing route... hop {ttl}: {(r.responded and r.address) or '*'}", gen)
+                if r.reached:
+                    reached_ttl = ttl
+                    ended = True
+                    break
+                if self._unreachable(r):
+                    # Every deeper TTL gets the same answer from the same
+                    # router: carrying on listed it at each of them, to
+                    # max_hops.
+                    self._note_unreachable(r)
+                    ended = True
+                    break
+            if ended:
                 break
-            if self._unreachable(r):
-                # Every deeper TTL gets the same answer from the same router:
-                # carrying on listed it at each of them, to max_hops.
-                self._note_unreachable(r)
-                break
+            lo = hi + 1
 
         route_len = reached_ttl or deepest
         with self._lock:
