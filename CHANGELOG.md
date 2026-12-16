@@ -50,6 +50,12 @@ outages, which the tests never had, and these are what it found.
   timeout per hop instead of one in all, the routers read 100% loss, and
   nothing said why. The address is now asked for every round, and a change is
   a line in Events. An address you chose yourself is never replaced.
+- **Routers' names went missing and were looked up over and over.** A hop
+  that takes turns between two routers looked its name up again every round,
+  and showed none most of the time; a lookup that failed once (DNS not up yet)
+  was "no name" for good; targets sharing their first hops each looked them
+  up separately. Names are now remembered for a day across all targets, and a
+  failed lookup is asked again after ten minutes.
 - **A dead destination looked healthy in the window.** A target that never
   answers got a green card and "Destination: 0% loss", both taken from the
   last router that did answer. It now has a gray ring, "No reply from the

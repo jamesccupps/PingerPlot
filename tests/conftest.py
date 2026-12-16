@@ -35,3 +35,13 @@ def _no_error_log_left_behind():
     yield
     from pingerplot import errorlog
     errorlog.uninstall()
+
+
+@pytest.fixture(autouse=True)
+def _no_router_names_carried_over():
+    """Routers' names are cached for the whole process (monitor.NAMES): one
+    test's lookup mustn't answer the next test's."""
+    from pingerplot import monitor
+    monitor.NAMES.clear()
+    yield
+    monitor.NAMES.clear()

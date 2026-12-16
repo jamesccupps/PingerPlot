@@ -158,6 +158,55 @@ def log_path_template(path: str, target: str) -> str:
     return f"{root[:-len(suffix)]}{ext}" if root.endswith(suffix) else path
 
 
+class _Names:
+    """Routers' names by address, for every monitor in the process.
+
+    A hop dropped its router's name whenever the responder changed, and
+    looked the new one up again: on a hop that takes turns between two
+    routers, that was a lookup every round for as long as it was watched,
+    and the name was missing for most of them. Targets that share their
+    first hops each looked those up for themselves. And a lookup that failed
+    once (DNS not up yet at sign-in) was remembered as "no name" for good.
+
+    A name is kept for a day; "no name" or a failure for ten minutes, then
+    asked again."""
+
+    KEEP_S = 86400.0
+    RETRY_S = 600.0
+    MAX = 4096
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._names: Dict[str, Tuple[str, float]] = {}
+
+    def get(self, address: str) -> Optional[str]:
+        """The name, "" for none as of the last few minutes, or None when it
+        should be looked up."""
+        with self._lock:
+            entry = self._names.get(address)
+            if entry is None:
+                return None
+            name, until = entry
+            if time.monotonic() >= until:
+                del self._names[address]
+                return None
+            return name
+
+    def put(self, address: str, name: str, found: bool) -> None:
+        with self._lock:
+            if len(self._names) >= self.MAX and address not in self._names:
+                del self._names[next(iter(self._names))]
+            keep = self.KEEP_S if (found and name) else self.RETRY_S
+            self._names[address] = (name, time.monotonic() + keep)
+
+    def clear(self) -> None:
+        with self._lock:
+            self._names.clear()
+
+
+NAMES = _Names()
+
+
 def _addresses_of(name: str) -> List[str]:
     """Every IPv4 address ``name`` resolves to, in the resolver's order. The
     whole set, not one: round-robin DNS rotates the order on every lookup,
@@ -1706,26 +1755,36 @@ class Monitor:
     def _maybe_resolve(self, ttl: int, address: str) -> None:
         if not self.resolve_names or self._dns_pool is None:
             return
+        known = NAMES.get(address)
         with self._lock:
             if ttl > len(self._hops):
                 return
             hop = self._hops[ttl - 1]
-            if hop.resolving or (hop.hostname is not None and hop.address == address):
+            if hop.address != address:
+                return
+            if known is not None:
+                hop.hostname = known        # "" = looked up lately, and it has none
+                return
+            if hop.resolving:
                 return
             hop.resolving = True
         self._dns_pool.submit(self._resolve_worker, ttl, address)
 
     def _resolve_worker(self, ttl: int, address: str) -> None:
+        name, ok = "", False
         try:
             name = host_name(socket.gethostbyaddr(address)[0]) or ""
-        except OSError:
-            name = ""  # no PTR record; remember that so we don't retry forever
-        with self._lock:
-            if ttl <= len(self._hops):
-                hop = self._hops[ttl - 1]
-                if hop.address == address:
-                    hop.hostname = name
-                hop.resolving = False
+            ok = True
+        except Exception:   # noqa: BLE001 - no PTR record, DNS down, or a name that can't be decoded
+            pass
+        finally:
+            NAMES.put(address, name, ok)
+            with self._lock:
+                if ttl <= len(self._hops):
+                    hop = self._hops[ttl - 1]
+                    if hop.address == address:
+                        hop.hostname = name
+                    hop.resolving = False
         if self.recorder is not None:
             self.recorder.name(address, name)
 
