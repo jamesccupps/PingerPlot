@@ -478,6 +478,7 @@ class Monitor:
         self._share_keys: Dict[int, tuple] = {}     # the last round's shared hops, for shared_hops()
         self._own_round: Dict[tuple, int] = {}      # key -> the round it last probed that hop itself
         self.ip_version = "auto"    # an IP_VERSIONS key: which of a name's addresses to probe
+        self._choice_note = ""      # why the address probed isn't the one this computer would use
         self._local_ip = "0.0.0.0"
         self._tos = 0               # derived from dscp; the byte that goes on the wire
         self._payload = icmp.DEFAULT_PAYLOAD
@@ -1240,6 +1241,22 @@ class Monitor:
                 self._log_event("info", self.interval_note)
             if self.log_note:
                 self._log_event("warn", self.log_note)
+            if self._choice_note:
+                self._log_event("info", self._choice_note)
+
+        if self._needs_capture() and inet.is_v6(self.target_ip):
+            # These modes read the routers' errors from a receive-all
+            # capture, and the one here is IPv4's; an IPv6 one can only be
+            # tested elevated, so not yet. Refused here, as a missing
+            # Administrator is, rather than traced as hop after silent hop.
+            self._can_retry = False
+            if self.ip_version == "ipv6" and not _is_address(self.target_input):
+                fix = "Switch to ICMP, use TCP with Destination only, or set IP version to IPv4."
+            else:
+                fix = "Switch to ICMP or use TCP with Destination only."
+            self._set_status(f"Full {self.packet_type.upper()} traceroute over IPv6 isn't "
+                             f"supported yet. {fix}", gen)
+            return 0
 
         # An explicit source pins the outgoing interface -- the point of
         # the setting on a multi-homed box, where the route table would
@@ -1274,10 +1291,7 @@ class Monitor:
             # blamed something else (see the source check above).
             return self._cant_start(f"No route to {self.target_ip} from this computer "
                                     f"({exc.strerror or exc}). Check the network connection.", gen)
-        needs_capture = self.packet_type != "icmp" and not (
-            self.final_hop_only and self.packet_type == "tcp"
-        )
-        if needs_capture and not tcpudp.capture_supported(self._local_ip):
+        if self._needs_capture() and not tcpudp.capture_supported(self._local_ip):
             kind = self.packet_type.upper()
             # The option names are the Settings page's. Elevation is the
             # fix only where the capture exists: SIO_RCVALL is Windows'.
@@ -1316,12 +1330,32 @@ class Monitor:
         this computer would use it. Auto with a source address chosen keeps
         to that address's family: no other can leave from it. Raises
         OSError when there's no such address."""
+        self._choice_note = ""
         if _is_address(self.target_input):
             return inet.show(self.target_input)
-        addrs = _addresses_of(self.target_input, self._family_wanted())
+        family = self._family_wanted()
+        addrs = _addresses_of(self.target_input, family)
         if not addrs:
             raise OSError("no address")
+        if family == socket.AF_UNSPEC and self._needs_capture() and inet.is_v6(addrs[0]):
+            # Not over IPv6 yet (see _start_up), and these modes always
+            # probed IPv4: a name that has an IPv4 address keeps being
+            # probed there, and the event says it isn't what this
+            # computer would use.
+            v4 = next((a for a in addrs if not inet.is_v6(a)), None)
+            if v4 is not None:
+                self._choice_note = (
+                    f"Full {self.packet_type.upper()} traceroute over IPv6 isn't supported yet: "
+                    f"probing {self.target_input}'s IPv4 address {v4}, though this computer "
+                    f"would use {addrs[0]}")
+                return v4
         return addrs[0]
+
+    def _needs_capture(self) -> bool:
+        """Whether this mode reads the routers' errors from the raw capture:
+        TCP and UDP, except TCP to the destination only."""
+        return self.packet_type != "icmp" and not (
+            self.final_hop_only and self.packet_type == "tcp")
 
     def _family_wanted(self) -> int:
         family = IP_VERSIONS.get(self.ip_version, socket.AF_UNSPEC)
