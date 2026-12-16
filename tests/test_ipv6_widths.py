@@ -121,3 +121,17 @@ def test_a_suggested_file_name_has_no_colons(app, monkeypatch):
                                                        "pingerplot_2001_db8__9.json"]
     finally:
         app._monitors.pop("2001:db8::9").shutdown()
+
+
+def test_the_source_address_box_holds_an_ipv6_address(app):
+    """The box was 18 characters wide, for IPv4's 15."""
+    from tkinter import ttk
+    app._show_page("settings")
+
+    def entries(w):
+        for child in w.winfo_children():
+            yield child
+            yield from entries(child)
+    box = next(e for e in entries(app.settings_page) if isinstance(e, ttk.Entry)
+               and str(e.cget("textvariable")) == str(app.defaults["source_ip"]))
+    assert int(box.cget("width")) * app._text_px("0") >= app._text_px("2001:db8:5555:6666:7777:8888:9999:aaaa")

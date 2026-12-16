@@ -228,7 +228,7 @@ def build_option_form(parent, look, ov: OptionVars, browse_log: Callable[[], Non
     setting_row(card, look, "Source address",
                 "Blank lets the system choose the interface. An address this computer doesn't "
                 "have is refused, never quietly replaced.",
-                _entry(ov["source_ip"], 18))
+                _entry(ov["source_ip"], 36))
     setting_row(card, look, "Look up hostnames", "Reverse DNS for every hop.", _switch(ov["resolve_names"]))
     setting_row(card, look, "Destination only",
                 "Ping just the destination, without mapping the route.", _switch(ov["final_hop_only"]))
