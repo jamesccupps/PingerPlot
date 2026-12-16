@@ -194,12 +194,12 @@ def test_failures_in_a_row_make_everything_wait_longer_each_time(monkeypatch):
     assert not r._held(), "a few failures are the address's, or a blip"
     r._process(PUBLIC)
     assert r._held() and r.paused == "can't reach the lookup service; trying again in 1 min"
-    assert 50 < r._paused_until - time.monotonic() <= 60
+    assert 50 < r._paused_until - time.monotonic() <= 60 + 1e-6
     r._process(PUBLIC)                              # still down when the minute is up
     assert r.paused.endswith("trying again in 2 min")
     for _ in range(20):
         r._process(PUBLIC)
-    assert r.paused.endswith("trying again in 60 min") and r._paused_until - time.monotonic() <= 3600
+    assert r.paused.endswith("trying again in 60 min") and r._paused_until - time.monotonic() <= 3600 + 1e-6
     assert r._today == 0
 
     _reply(monkeypatch, {"success": True, "latitude": 1, "longitude": 2})

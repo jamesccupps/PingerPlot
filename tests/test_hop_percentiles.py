@@ -123,6 +123,10 @@ def test_every_column_fits_a_1280_pixel_window(app):
     root.geometry(f"{app.s(1280)}x{app.s(780)}")
     root.update_idletasks()
     root.update()
+    if root.winfo_width() < app.s(1280):
+        # CI's virtual screens are smaller (Xvfb's default is 640x480), and a
+        # window can't be made wider than its screen.
+        pytest.skip(f"the screen is {root.winfo_screenwidth()} px wide, less than the window")
     width = app.tree.winfo_width()
     assert width > 1, "the table was never laid out"
     widths = {c: int(app.tree.column(c, "width")) for c in app.tree["columns"]}
