@@ -237,13 +237,14 @@ def draw_timeline(c, ink: Ink, views: List[HopView], data: Dict[int, List[Sample
 
     n = len(views)
     strip_h, gutter, pad = S(44), S(200), S(6)
+    value_w = S(40)         # right of each strip: room for its newest value
     c.configure(scrollregion=(0, 0, w, n * strip_h))
     last_ttl = views[-1].ttl
 
     for i, v in enumerate(views):
         y0 = i * strip_h
         y_top, y_base = y0 + pad, y0 + strip_h - pad
-        gx0, gx1 = gutter, w - S(12)
+        gx0, gx1 = gutter, w - S(12) - value_w
         if i:
             c.create_line(0, y0, w, y0, fill=ink.col["strip_sep"])
         c.create_rectangle(gx0, y_top, gx1, y_base, fill=ink.col["graph_bg"],
@@ -257,7 +258,10 @@ def draw_timeline(c, ink: Ink, views: List[HopView], data: Dict[int, List[Sample
                       fill=ink.hop_fg(v, v.ttl == last_ttl), font=ink.font(-2))
         plot_series(c, ink, data.get(v.ttl, []), gx0, gx1, y_base, y_top, g_max, t_min, span,
                     tick=S(6))
-        c.create_text(gx1 - S(4), y_top + S(2), anchor="ne", text=fmt_ms(v.current),
+        # The newest value, beside the strip. In the strip's top corner it
+        # sat on the line of every hop near the top of the shared scale: the
+        # slowest hops, the ones being read.
+        c.create_text(w - S(12), (y_top + y_base) / 2, anchor="e", text=fmt_ms(v.current),
                       fill=ink.col["line"], font=ink.font(-3, "semibold"))
     parts = [f"All hops on one scale, 0 to {g_max:.0f} ms", f"{n} hops"]
     if times:
