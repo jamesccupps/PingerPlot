@@ -57,12 +57,23 @@ def test_round_robin_rotation_is_not_a_move(monkeypatch):
     m.shutdown()
 
 
+def _hops(m, answering):
+    """Three hops, the destination last: answering, or gone quiet after it had been."""
+    with m._lock:
+        for ttl in (1, 2):
+            m._ensure_hop(ttl).record(5.0, ROUTER, icmp.IP_TTL_EXPIRED_TRANSIT)
+        dest = m._ensure_hop(3)
+        for _ in range(5):
+            dest.record(9.0, OLD, icmp.IP_SUCCESS)
+        if not answering:
+            for _ in range(3):
+                dest.record(None, None, icmp.IP_REQ_TIMED_OUT)
+
+
 def test_a_move_is_logged_followed_and_recorded_as_a_new_run(tmp_path, monkeypatch):
     rec = Recorder(tmp_path).start()
     m = _monitor(monkeypatch, recorder=rec)
-    with m._lock:
-        m._ensure_hop(1)
-        m._ensure_hop(2)
+    _hops(m, answering=False)       # the old address has stopped answering
     monkeypatch.setattr(monitor_mod, "_addresses_of", lambda name: [NEW, OTHER])
     monkeypatch.setattr(m, "_do_probe", _route_to(NEW))
 
@@ -113,3 +124,44 @@ def test_the_first_recheck_waits_its_interval():
         assert m._dns_next - time.monotonic() > monitor_mod.DNS_RECHECK_S - 5
     finally:
         m.shutdown()
+
+
+def test_a_pooled_name_is_not_followed_while_its_address_answers(monkeypatch):
+    # Big services answer with a few addresses from a larger pool, a
+    # different few each time. Following each was a restart every few
+    # minutes: 8 in 69 minutes for one real name.
+    m = _monitor(monkeypatch)
+    _hops(m, answering=True)
+    answers = iter([[NEW, OTHER], [OTHER], [NEW]])
+    monkeypatch.setattr(monitor_mod, "_addresses_of", lambda name: next(answers))
+    for _ in range(3):
+        assert _lookup(m) == 3
+    assert m.target_ip == OLD and len(m._hops) == 3, "nothing was reset"
+    assert _events(m) == [("info", f"svc.example.com now resolves to {NEW}, {OTHER}; "
+                                   f"staying with {OLD} while it answers")], "said once"
+    m.shutdown()
+
+
+def test_it_is_followed_after_an_hour_out_of_the_answers(monkeypatch):
+    m = _monitor(monkeypatch)
+    _hops(m, answering=True)
+    monkeypatch.setattr(monitor_mod, "_addresses_of", lambda name: [NEW])
+    monkeypatch.setattr(m, "_do_probe", _route_to(NEW))
+    assert _lookup(m) == 3 and m.target_ip == OLD
+    m._dns_absent_since -= monitor_mod.DNS_FOLLOW_AFTER_S     # an hour of lookups without it
+    assert _lookup(m) == 2 and m.target_ip == NEW
+    m.shutdown()
+
+
+def test_an_address_that_comes_back_into_the_answers_restarts_the_hour(monkeypatch):
+    m = _monitor(monkeypatch)
+    _hops(m, answering=True)
+    answers = iter([[NEW], [NEW, OLD], [NEW]])
+    monkeypatch.setattr(monitor_mod, "_addresses_of", lambda name: next(answers))
+    _lookup(m)
+    first = m._dns_absent_since
+    _lookup(m)
+    assert m._dns_absent_since is None
+    _lookup(m)
+    assert m._dns_absent_since is not None and m._dns_absent_since >= first and m.target_ip == OLD
+    m.shutdown()

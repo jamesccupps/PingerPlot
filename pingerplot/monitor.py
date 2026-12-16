@@ -93,6 +93,14 @@ MAX_LOAD_HOPS = 1024       # cap hops loaded from a session file (defense-in-dep
 # CDNs) move clients between front ends by DNS; without this a run kept
 # probing the address it started with and never saw the move.
 DNS_RECHECK_S = 300.0
+# ...and the move is followed when the address being probed has stopped
+# answering, or has been missing from every lookup for this long. Not at the
+# first lookup without it: big services answer with a few addresses out of a
+# larger pool, a different few each time, and following those was a restart
+# (hop statistics, alerts, a new run in the history) every six to nine
+# minutes for names like outlook.office365.com and github.com, so the live
+# window never covered more than a few minutes.
+DNS_FOLLOW_AFTER_S = 3600.0
 
 
 # start() keyword -> the attribute it lands in. One table, so saving a target's
@@ -302,6 +310,8 @@ class Monitor:
         self._search_at = UNREACHED_BEFORE_GROW   # the missed-round count the next search waits for
         self._router_seen = False   # a router answered at the destination's TTL, and was acted on
         self._told_unreachable: Optional[str] = None   # the router last named as reporting "unreachable"
+        self._dns_absent_since: Optional[float] = None  # when a lookup first left out the address probed
+        self._dns_stay_told = False
 
         self._lock = threading.RLock()
         self._thread: Optional[threading.Thread] = None
@@ -432,6 +442,8 @@ class Monitor:
             self._dns_check = None
             self._dns_next = time.monotonic() + DNS_RECHECK_S
             self._dns_failing = False
+            self._dns_absent_since = None
+            self._dns_stay_told = False
             self._events.clear()
             self._active_alerts.clear()
             self._alert_clean.clear()
@@ -1021,13 +1033,35 @@ class Monitor:
             self._dns_failing = False
             self._log_event("info", f"{self.target_input} can be looked up again")
         if not addrs or self.target_ip in addrs:
+            self._dns_absent_since = None
+            return route_len
+        now = time.monotonic()
+        if self._dns_absent_since is None:
+            self._dns_absent_since = now
+        if not (self._gone_quiet(route_len) or now - self._dns_absent_since >= DNS_FOLLOW_AFTER_S):
+            if not self._dns_stay_told:
+                self._dns_stay_told = True      # once: a pooled name says this every lookup
+                self._log_event("info", f"{self.target_input} now resolves to {', '.join(addrs)}; "
+                                        f"staying with {self.target_ip} while it answers")
             return route_len
         return self._follow(addrs, gen)
+
+    def _gone_quiet(self, route_len: int) -> bool:
+        """Whether the destination had been answering and has now missed
+        several probes in a row."""
+        with self._lock:
+            if not 1 <= route_len <= len(self._hops):
+                return False
+            dest = self._hops[route_len - 1]
+            return (dest.answered and dest.sent >= UNREACHED_BEFORE_GROW
+                    and dest.recent_received(UNREACHED_BEFORE_GROW) == 0)
 
     def _follow(self, addrs: List[str], gen: int) -> int:
         """The name moved: say so, start a new recorded run for the new
         address, and trace the route to it from scratch."""
         old, new = self.target_ip, addrs[0]
+        self._dns_absent_since = None
+        self._dns_stay_told = False
         self._log_event("route", f"{self.target_input} now resolves to {', '.join(addrs)} "
                                  f"(was {old}); following it to {new}")
         # A run per destination, so every run in the history has one address.
