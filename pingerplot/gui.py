@@ -136,7 +136,42 @@ def target_from(text: str) -> Tuple[str, str]:
     return host, ""
 
 
+def _name_some(names: List[str], room: int = 110) -> str:
+    """``names`` as "a, b, c and 22 more": as many as fit ``room``
+    characters, the first always."""
+    shown = names[:1]
+    for name in names[1:]:
+        if len(", ".join(shown + [name])) > room:
+            break
+        shown.append(name)
+    more = len(names) - len(shown)
+    return ", ".join(shown) + (f" and {more} more" if more else "")
+
+
+def gathered_note(notes: Dict[str, Tuple[str, str]]) -> Tuple[str, str, str]:
+    """One notification for the alerts and all-clears that came together:
+    ``(title, text, the target a click opens)``. ``notes`` is each target's
+    latest ``(kind, text)``, in the order they first had news. One target
+    alone reads as it always has; several are counted and named, and the
+    click opens the first that is alerting."""
+    if len(notes) == 1:
+        (name, (kind, text)), = notes.items()
+        return f"{name}: {'alert' if kind == 'alert' else 'back to normal'}", text, name
+    alerting = [n for n, (kind, _t) in notes.items() if kind == "alert"]
+    cleared = [n for n in notes if n not in alerting]
+    if not cleared:
+        return f"{len(alerting)} targets alerting", _name_some(alerting, 220), alerting[0]
+    if not alerting:
+        return f"{len(cleared)} targets back to normal", _name_some(cleared, 220), cleared[0]
+    return (f"{len(alerting)} alerting, {len(cleared)} back to normal",
+            f"Alerting: {_name_some(alerting)}. Back to normal: {_name_some(cleared)}.", alerting[0])
+
+
 class App:
+    # Alerts and all-clears this close together share one notification: an
+    # ISP fault trips every target within a round or two of each other.
+    NOTIFY_GATHER_S = 3.0
+
     def __init__(self, root: tk.Tk, use_tray: bool = False, start_minimized: bool = False,
                  resume: bool = False) -> None:
         tkthreads.install()     # before the first Variable or image: see tkthreads
@@ -146,6 +181,8 @@ class App:
         self._tray_state = None
         self._ui_jobs: "queue.SimpleQueue" = queue.SimpleQueue()
         self._notify_seq: Dict[str, int] = {}   # per target: newest event already notified
+        self._notes: Dict[str, Tuple[str, str]] = {}   # per target: news not yet notified
+        self._notes_due = 0.0                   # monotonic: when to send them, as one
         self._monitors: "dict[str, Monitor]" = {}   # target name -> its Monitor
         self._active: Optional[str] = None           # which one the detail shows
         self._empty = Monitor()                      # placeholder when nothing selected
@@ -833,7 +870,8 @@ class App:
         (Linux), or nothing."""
         return self.tray if self.tray is not None else self._desktop_notifier
 
-    def _update_tray(self) -> None:
+    def _update_tray(self, now: Optional[float] = None) -> None:
+        now = time.monotonic() if now is None else now
         live = [(n, m) for n, m in self._monitors.items() if n not in self._loaded]
         if self.tray is not None:
             running = sum(1 for _n, m in live if m.running and not m.paused)
@@ -860,9 +898,18 @@ class App:
                     self.root.bell()        # the engine's beep is Windows' winsound
                 if notifier is None:
                     continue
+                # Held for a moment and sent as one. A notification each made
+                # an ISP fault 25 toasts, and the tray knows only the last
+                # one's click, so a click on any of them opened target 25.
                 text = e.text.split(": ", 1)[1] if e.kind == "alert" and ": " in e.text else e.text
-                notifier.notify(f"{name}: {'alert' if e.kind == 'alert' else 'back to normal'}",
-                                text, on_click=lambda n=name: self._post(lambda: self._open_target(n)))
+                self._notes[name] = (e.kind, text)
+                self._notes_due = self._notes_due or now + self.NOTIFY_GATHER_S
+        if self._notes and (notifier is None or now >= self._notes_due):
+            notes, self._notes, self._notes_due = self._notes, {}, 0.0
+            if notifier is not None:
+                title, text, opens = gathered_note(notes)
+                notifier.notify(title, text,
+                                on_click=lambda: self._post(lambda: self._open_target(opens)))
 
     def _open_target(self, name: str) -> None:
         self._show_window()

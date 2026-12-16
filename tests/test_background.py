@@ -29,6 +29,9 @@ class FakeTray:
 def bg(app, monkeypatch):
     t = FakeTray()
     app.tray = t
+    # Sent at once: gathering several targets' alerts into one notification
+    # is tests/test_notifications_gathered.py's subject.
+    app.NOTIFY_GATHER_S = 0.0
     return app, t
 
 

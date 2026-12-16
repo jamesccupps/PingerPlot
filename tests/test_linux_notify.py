@@ -23,6 +23,7 @@ def linux_app(app, monkeypatch):
     n = FakeNotifier()
     app.tray = None
     app._desktop_notifier = n
+    app.NOTIFY_GATHER_S = 0.0       # sent at once (see tests/test_notifications_gathered.py)
     monkeypatch.setattr(winplatform, "IS_WINDOWS", False)
     rings = []
     monkeypatch.setattr(app.root, "bell", lambda *a, **k: rings.append(1))
