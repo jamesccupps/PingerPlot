@@ -50,6 +50,7 @@ OTHER_ROUTE = {False: "#9a9a9a", True: "#6e6e6e"}
 EVENT_KINDS = (("alert", "Alerts"), ("route", "Reroutes and moves"), ("warn", "Warnings"),
                ("info", "Notes"), ("clear", "Cleared"))
 MAX_EVENT_ROWS = 2000
+SERIES_BUCKETS = 600        # points across the chart at most
 LIVE_REFRESH_MS = 30_000
 
 
@@ -128,29 +129,47 @@ def draw_chart(c, ink, data: dict, dark: bool, hop: Optional[int]) -> None:
                 c.create_text((xa + xb) / 2, band_top + band_h / 2, text=str(route.id),
                               fill="#ffffff", font=ink.font(-2, "semibold"))
 
-    # Loss: bars up from the baseline, height = share of probes lost.
-    bucket_w = max(1.0, (x1 - x0) / max(1, len(points)))
+    # Each point stands for one bucket of the range, and only the buckets
+    # with something recorded have a point: a target monitored for two
+    # half-hours of a day has 20 of them, hours apart.
+    bucket = investigate.bucket_minutes(since, until, SERIES_BUCKETS) * 60.0
+
+    def clamp(x):
+        return max(x0, min(x1, x))
+
+    # Loss: bars up from the baseline, height = share of probes lost, as
+    # wide as the bucket's own time. (Sized by the number of points, three
+    # minutes of loss in that day drew as 71.)
     for p in points:
         if p.sent and p.recv < p.sent:
-            xb = X(p.t)
+            xa, xb = clamp(X(p.t)), clamp(X(p.t + bucket))
             top = y_base - (y_base - y_top) * 0.35 * (p.loss_pct / 100.0)
-            c.create_rectangle(xb, top, xb + max(1.0, bucket_w - 1), y_base,
+            c.create_rectangle(xa, top, max(xa + 1.0, xb - 1), y_base,
                                fill=ink.col["loss"], outline="")
+
     # Latency: a line through each bucket's average, broken where a bucket
-    # had no replies at all.
+    # had no replies and where nothing was recorded in between: a stroke
+    # across hours of nothing reads as hours of steady latency.
+    def stroke(seg):
+        if len(seg) >= 4:
+            c.create_line(seg, fill=ink.col["line"], width=max(1, S(2)), joinstyle="round")
+        elif seg:                    # a bucket with no neighbor on either side
+            r = max(2, S(3))
+            c.create_oval(seg[0] - r, seg[1] - r, seg[0] + r, seg[1] + r,
+                          fill=ink.col["line"], outline="")
+
     seg: List[float] = []
+    last_t = None
     for p in points:
-        if p.avg is None:
-            if len(seg) >= 4:
-                c.create_line(seg, fill=ink.col["line"], width=max(1, S(2)), joinstyle="round")
+        if p.avg is None or (last_t is not None and p.t - last_t > bucket * 1.5):
+            stroke(seg)
             seg = []
+        if p.avg is None:
+            last_t = None
             continue
-        seg.extend((X(p.t + 30), Y(p.avg)))
-    if len(seg) >= 4:
-        c.create_line(seg, fill=ink.col["line"], width=max(1, S(2)), joinstyle="round")
-    elif len(seg) == 2:
-        r = max(2, S(3))
-        c.create_oval(seg[0] - r, seg[1] - r, seg[0] + r, seg[1] + r, fill=ink.col["line"], outline="")
+        seg.extend((clamp(X(p.t + bucket / 2)), Y(p.avg)))
+        last_t = p.t
+    stroke(seg)
 
     # Reroutes and alerts, marked where they happened.
     for e in data["events"]:
@@ -390,7 +409,8 @@ class HistoryPage(ttk.Frame):
             if target:
                 whole = investigate.series(reader, target, since, until, buckets=1)
                 data["dest"] = whole[0] if whole else None
-                data["series"] = investigate.series(reader, target, since, until, buckets=600, ttl=hop)
+                data["series"] = investigate.series(reader, target, since, until,
+                                                    buckets=SERIES_BUCKETS, ttl=hop)
                 data["hops"] = investigate.hops(reader, target, since, until)
                 data["anchors"] = locating.anchors(
                     investigate.named_routers(reader, since, until)
@@ -544,7 +564,8 @@ class HistoryPage(ttk.Frame):
             return
         span = max(1.0, d["until"] - d["since"])
         t = d["since"] + span * (event.x - x0) / (x1 - x0)
-        p = min(d["series"], key=lambda q: abs(q.t + 30 - t))
+        half = investigate.bucket_minutes(d["since"], d["until"], SERIES_BUCKETS) * 30.0
+        p = min(d["series"], key=lambda q: abs(q.t + half - t))
         route = next((r.id for r in d["routes"] if any(a <= t < b for a, b in r.spans)), None)
         text = f"{_when(p.t, max(span, 86401))}  ·  {fmt_ms(p.avg)} ms  ·  {p.loss_pct:.0f}% loss"
         if route is not None:

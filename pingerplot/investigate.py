@@ -89,6 +89,12 @@ def _point(t, sent, recv, rtt_sum, rtt_min, rtt_max, jit_sum, jit_n) -> Point:
                  jit_sum / jit_n if jit_n else None)
 
 
+def bucket_minutes(since: float, until: float, buckets: int = 600) -> int:
+    """How many minutes each point of series() stands for."""
+    lo, hi = int(since // 60), int(until // 60)
+    return max(1, math.ceil((hi - lo + 1) / max(1, buckets)))
+
+
 def series(reader: Reader, target: str, since: float, until: float,
            buckets: int = 600, ttl: Optional[int] = None) -> List[Point]:
     """One hop's latency and loss over the range, in at most ``buckets``
@@ -99,7 +105,7 @@ def series(reader: Reader, target: str, since: float, until: float,
     if db is None:
         return []
     lo, hi = int(since // 60), int(until // 60)
-    width = max(1, math.ceil((hi - lo + 1) / max(1, buckets)))
+    width = bucket_minutes(since, until, buckets)
     if ttl is None:
         hop_filter = ("JOIN (SELECT m2.run, m2.minute, max(m2.ttl) AS ttl FROM minutes m2 "
                       "JOIN runs r2 ON r2.id = m2.run WHERE r2.target = ? AND m2.minute BETWEEN ? AND ? "

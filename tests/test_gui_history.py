@@ -218,3 +218,88 @@ def test_hops_show_each_routers_name_place_and_network(app):
     assert values[0] == R1 and values[1].startswith("be3036")
     assert values[2] == "Dallas, US", "the name's answer, not the database's"
     assert values[3] == "AS64500 ISP"
+
+
+# --- the chart across gaps in the record (2026-12 review, B4) -------------------
+
+class _Canvas:
+    """Records what draw_chart draws: no window needed to check geometry."""
+
+    def __init__(self, width=1100, height=240):
+        self.w, self.h, self.items = width, height, []
+
+    def winfo_width(self):
+        return self.w
+
+    def winfo_height(self):
+        return self.h
+
+    def delete(self, *_a):
+        pass
+
+    def __getattr__(self, name):
+        if not name.startswith("create_"):
+            raise AttributeError(name)
+        return lambda *args, **kw: self.items.append((name[7:], args, kw))
+
+
+class _Ink:
+    col = {k: k for k in ("grid", "axis_text", "title", "loss", "line", "graph_bg")}
+    s = staticmethod(int)
+    font = staticmethod(lambda *_a: ("x", 9))
+
+
+def _chart(series):
+    """A 24-hour chart of ``series`` (3-minute buckets): the loss bars and
+    the latency strokes, in minutes along the time axis."""
+    from pingerplot.investigate import Point
+    until = 1_800_000_000.0 - 1_800_000_000.0 % 180
+    since = until - 86400
+    points = [Point(since + minute * 60.0, 72, 72 - lost, None if lost == 72 else 20.0, 19.0, 25.0, 1.0)
+              for minute, lost in series]
+    canvas = _Canvas()
+    gui_history.draw_chart(canvas, _Ink, {"since": since, "until": until, "series": points,
+                                         "routes": [], "route_index": {}, "events": []}, False, None)
+    per_minute = (canvas.w - 16 - 52) / 1440.0
+    bars = [((a[0] - 52) / per_minute, (a[2] - 52) / per_minute) for kind, a, kw in canvas.items
+            if kind == "rectangle" and kw.get("fill") == "loss"]
+    lines = [[(x - 52) / per_minute for x in a[0][0::2]] for kind, a, kw in canvas.items
+             if kind == "line" and kw.get("fill") == "line"]
+    dots = [((a[0] + a[2]) / 2 - 52) / per_minute for kind, a, kw in canvas.items
+            if kind == "oval" and kw.get("fill") == "line"]
+    return bars, lines, dots
+
+
+# 02:00-02:30 with one bucket lost outright, then nothing until 21:00-21:30.
+TWO_HALF_HOURS = ([(120 + i * 3, 72 if i == 4 else 0) for i in range(10)]
+                  + [(1260 + i * 3, 0) for i in range(10)])
+
+
+def test_a_loss_bar_is_as_wide_as_the_time_it_stands_for():
+    """Sized by the number of points, 3 minutes of loss drew 71 minutes wide."""
+    bars, _lines, _dots = _chart(TWO_HALF_HOURS)
+    ((left, right),) = bars
+    assert left == pytest.approx(132, abs=1) and 0 < right - left <= 3.0
+
+
+def test_the_latency_line_stops_where_the_record_does():
+    """It ran straight across 18.6 hours in which nothing was recorded."""
+    _bars, lines, _dots = _chart(TWO_HALF_HOURS)
+    assert len(lines) == 3, "before the lost bucket, after it, and the evening's half-hour"
+    for xs in lines:
+        assert max(b - a for a, b in zip(xs, xs[1:])) == pytest.approx(3, abs=0.01)
+    assert lines[0][-1] < 135 < lines[1][0] and lines[1][-1] < 150 and lines[2][0] > 1260
+
+
+def test_a_bucket_with_no_neighbors_is_a_dot():
+    _bars, lines, dots = _chart([(300, 0), (600, 0), (603, 0), (900, 0)])
+    assert len(lines) == 1 and len(dots) == 2
+    assert dots[0] == pytest.approx(301.5, abs=0.01) and dots[1] == pytest.approx(901.5, abs=0.01)
+
+
+def test_an_unbroken_record_is_one_line_and_bars_side_by_side():
+    bars, lines, dots = _chart([(i * 3, 36) for i in range(480)])
+    assert len(lines) == 1 and len(lines[0]) == 480 and dots == []
+    assert len(bars) == 480
+    assert all(0 <= b[0] - a[1] <= 2.0 for a, b in zip(bars, bars[1:])), "a pixel apart, no overlap"
+    assert bars[0][0] == pytest.approx(0, abs=0.01) and bars[-1][1] <= 1440
