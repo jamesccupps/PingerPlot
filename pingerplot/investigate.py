@@ -375,15 +375,28 @@ def routes(reader: Reader, target: str, since: float, until: float,
     for row in rows.values():
         row.share = row.seconds / total if total else 0.0
     if rows:
-        # The destination, minute by minute, credited to the route in use.
+        # The end of the path, minute by minute (series' line), credited to
+        # the route in use. Both are in time order, so one pass over each:
+        # testing every minute against every span took 9.5 s for 30 days of
+        # a path that flips every 5 minutes. Spans can overlap (two programs
+        # on one target); a minute in more than one goes, as it always did,
+        # to the route met first.
+        rank = {rid: i for i, rid in enumerate(rows)}
+        spans = sorted(((a, b, rank[rid]) for rid, row in rows.items() for a, b in row.spans))
+        by_rank = list(rows.values())
+        active: list = []
+        nxt = 0
         for p in series(reader, target, since, until, buckets=10 ** 6):
             mid = p.t + 30
-            for row in rows.values():
-                if any(a <= mid < b for a, b in row.spans):
-                    row.dest_sent += p.sent
-                    row.dest_recv += p.recv
-                    row.dest_rtt_sum += (p.avg or 0.0) * p.recv
-                    break
+            while nxt < len(spans) and spans[nxt][0] <= mid:
+                active.append(spans[nxt])
+                nxt += 1
+            active = [s for s in active if s[1] > mid]
+            if active:
+                row = by_rank[min(s[2] for s in active)]
+                row.dest_sent += p.sent
+                row.dest_recv += p.recv
+                row.dest_rtt_sum += (p.avg or 0.0) * p.recv
     return sorted(rows.values(), key=lambda r: r.spans[0][0])
 
 

@@ -444,3 +444,68 @@ def test_a_run_with_no_address_recorded_ends_at_its_destination_as_before(tmp_pa
         assert end.destination and end.ttls == (3,) and end.point.avg == 10.0
     finally:
         reader.close()
+
+
+# --- a path that flips between two routes (2026-12 review, B5) -------------------
+
+def test_routes_of_a_month_of_flipping_take_one_pass(tmp_path):
+    """30 days of a path flipping between two routes every 5 minutes: each
+    minute was tested against every span, 9.5 s for this range."""
+    import sqlite3
+    import time
+    rec = Recorder(tmp_path)
+    rec.start()
+    rec.close()
+    db = sqlite3.connect(tmp_path / "history.sqlite3", isolation_level=None)
+    days, flip = 30, 300
+    t0 = T0
+    m0 = int(t0 // 60)
+    db.execute("BEGIN")
+    db.execute("INSERT INTO runs(id, target, target_ip, mode, options, started, ended, program) "
+               "VALUES(1, 't', ?, 'icmp', '{}', ?, ?, 'gui')", (DEST, t0, t0 + days * 86400))
+    db.execute("INSERT INTO addrs(id, addr) VALUES(1, ?)", (DEST,))
+    for rid, hop in ((1, R2), (2, R3)):
+        db.execute("INSERT INTO routes(id, target, dest, hops, first) VALUES(?, 't', ?, ?, ?)",
+                   (rid, DEST, f'[["{hop}"], ["{DEST}"]]', t0))
+    db.executemany("INSERT INTO minutes VALUES(1, ?, 2, 1, 24, 24, ?, 9.0, 12.0, 0.0, 23)",
+                   ((m, 240.0 if (m - m0) * 60 // flip % 2 == 0 else 480.0)
+                    for m in range(m0, m0 + days * 1440)))
+    db.executemany("INSERT INTO segments(run, route, start, end) VALUES(1, ?, ?, ?)",
+                   ((1 + i % 2, t0 + i * flip, t0 + (i + 1) * flip) for i in range(days * 86400 // flip)))
+    db.execute("COMMIT")
+    db.close()
+    reader = Reader(tmp_path)
+    try:
+        started = time.perf_counter()
+        first, second = investigate.routes(reader, "t", t0, t0 + days * 86400, now=t0 + days * 86400)
+        elapsed = time.perf_counter() - started
+        assert first.dest_sent == second.dest_sent == days * 1440 // 2 * 24
+        assert first.dest_avg == 10.0 and second.dest_avg == 20.0
+        assert elapsed < 3.0, f"{elapsed:.1f} s"
+    finally:
+        reader.close()
+
+
+def test_a_minute_in_two_overlapping_spans_counts_once(tmp_path):
+    """Two programs on one target: their runs' segments overlap."""
+    clock = Clock()
+    gui = Recorder(tmp_path, clock=clock, program="gui").start()
+    headless = Recorder(tmp_path, clock=clock, program="headless").start()
+    a = gui.begin_run("t", "icmp", None, {})
+    b = headless.begin_run("t", "icmp", None, {})
+    gui.route(a, T0, [[R2], [DEST]])
+    headless.route(b, T0 + 600, [[R3], [DEST]])
+    for i in range(0, 1200, 10):
+        clock.t = T0 + i
+        gui.probe(a, clock.t, i, 2, DEST, 10.0, 0)
+    clock.t = T0 + 1300
+    for rec, run in ((gui, a), (headless, b)):
+        rec.end_run(run)
+        rec.close()
+    reader = Reader(tmp_path)
+    try:
+        rows = investigate.routes(reader, "t", T0, T0 + 1200, now=T0 + 1300)
+        assert sum(r.dest_sent for r in rows) == 120
+        assert [r.dest_sent for r in rows] == [120, 0], "to the route met first, as before"
+    finally:
+        reader.close()
