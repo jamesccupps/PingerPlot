@@ -648,6 +648,11 @@ def main(argv=None) -> int:
         _say("History recording is off (\"recording\": {\"enabled\": false}).")
     else:
         _say(f"Recording history to {recorder.path}")
+        if recorder.follows:
+            # The window and this runner share the file, and so how long it is kept.
+            _say("How long it is kept follows the window's Settings (Recording)"
+                 + ("" if len(recorder.follows) == len(history.RETENTION)
+                    else ", except what this config's \"recording\" sets") + ".")
     targets = _build_monitors(cfg, cfg_path.resolve().parent, recorder)
     if not targets:
         _problem("No valid targets to monitor.")

@@ -65,7 +65,11 @@ _BUSY_S = 10.0            # how long a statement waits for the other program's l
 _RETRY_S = 1.0            # a batch whose transaction couldn't begin is tried again after
 _KEEP_MINUTES = 60        # minute summaries held in memory while writes fail
 _MAX_NAMES = 10_000       # router names held while the file can't be written
-_RUN_ITEMS = ("begin", "target_ip", "route", "end", "name", "clear")   # never dropped: see note()
+_RUN_ITEMS = ("begin", "target_ip", "route", "end", "name", "clear",   # never dropped: see note()
+              "retention")
+# How long each kind is kept, and the size limit: one setting for the file,
+# shared by the window and the headless runner (see Recorder's ``follow``).
+RETENTION = ("probe_days", "summary_days", "event_days", "max_mb")
 _REOPEN_S = (20.0, 300.0)  # a file that can't be opened is tried again: first after, at most every
 _MAINTAIN_EVERY_S = 3600  # retention and the size cap, hourly (and at open)
 _CAP_TABLES = (("probes", "t"), ("minutes", "minute"), ("events", "t"))
@@ -290,11 +294,19 @@ def _recorded_until(db: sqlite3.Connection, run: int, started: float,
 
 def open_recorder(saved: dict, program: str) -> Optional["Recorder"]:
     """The recorder the GUI or headless runner should use, from its saved
-    settings' ``recording`` section, or None when recording is turned off."""
-    options = normalize(saved.get("recording") if isinstance(saved, dict) else None)
+    settings' ``recording`` section, or None when recording is turned off.
+
+    The headless runner keeps the history as long as the window's Settings
+    say (published in the file), except for what its own config sets: with
+    its defaults it deleted everything past 7 days from a window set to
+    keep 90."""
+    raw = saved.get("recording") if isinstance(saved, dict) else None
+    options = normalize(raw)
     if not options["enabled"]:
         return None
-    return Recorder(options=options, program=program).start()
+    follow = () if program == "gui" else [k for k in RETENTION
+                                          if not (isinstance(raw, dict) and k in raw)]
+    return Recorder(options=options, program=program, follow=follow).start()
 
 
 class _Backoff:
@@ -358,11 +370,18 @@ class Recorder:
     """
 
     def __init__(self, folder: Optional[os.PathLike] = None, options: Optional[dict] = None,
-                 program: str = "gui", clock=time.time) -> None:
+                 program: str = "gui", clock=time.time, follow: Iterable[str] = ()) -> None:
         self.folder = Path(folder) if folder is not None else default_dir()
         self.path = self.folder / DB_NAME
         self.options = normalize(options)
         self.program = program
+        # Retention is one setting for the file, which both programs clean
+        # up: whichever did last decided it. The window's Settings are the
+        # place it's set, so the window publishes its choice in the file
+        # (meta 'retention'), and ``follow`` names the keys a headless runner
+        # takes from there, at each clean-up, rather than from its config.
+        self._publish = program == "gui"
+        self._follow = tuple(k for k in follow if k in RETENTION)
         self._clock = clock
         self._q: "queue.Queue[tuple]" = queue.Queue()
         self._thread: Optional[threading.Thread] = None
@@ -424,11 +443,19 @@ class Recorder:
             self.problem_kind = kind
             self.problem_seq += 1
 
+    @property
+    def follows(self) -> Tuple[str, ...]:
+        """The retention keys taken from what the window published."""
+        return self._follow
+
     # --- what monitors call -------------------------------------------------
     def set_options(self, options) -> None:
         """New recording options from the Settings page; they apply from the
-        next write (and retention from the next clean-up)."""
+        next write (and retention from the next clean-up, the other
+        program's too)."""
         self.options = normalize(options)
+        if self._publish and self._thread is not None and not self._closed:
+            self._q.put(("retention",))
 
     def begin_run(self, target: str, mode: str, port: Optional[int],
                   options: dict) -> Optional[int]:
@@ -684,6 +711,7 @@ class Recorder:
         flushed: set = set()               # minutes the transaction in progress wrote
         finished: List[int] = []           # runs whose end it wrote
         clear_due = False                  # a Clear history not on disk yet
+        publish_due = self._publish        # the retention to put in the file (see __init__)
         resync = False                     # what the file has of each run must be read back
         next_maint = 0.0
         write_failing = False
@@ -704,8 +732,11 @@ class Recorder:
             involved: this also happens while it can't be written, so that
             a target started, rerouted or stopped meanwhile is recorded as
             that once it can."""
-            nonlocal clear_due
+            nonlocal clear_due, publish_due
             op = item[0]
+            if op == "retention":
+                publish_due = self._publish
+                return
             if op == "begin":
                 _, handle, target, mode, port, options, t = item
                 if handle not in live:
@@ -874,7 +905,7 @@ class Recorder:
                 note(item)
                 if op == "clear":
                     clear()
-                elif op != "name":           # names are written with the batch
+                elif op not in ("name", "retention"):   # those are written with the batch
                     run = live.get(item[1])
                     if run is not None and run.dirty:
                         settle(item[1], run)
@@ -955,7 +986,10 @@ class Recorder:
                                    (run.seg[0], row))
 
         def new_file() -> None:
-            # Nothing of any run is in the file that is (or will be) open now.
+            # Nothing of any run is in the file that is (or will be) open
+            # now, nor the retention.
+            nonlocal publish_due
+            publish_due = self._publish
             for run in live.values():
                 run.row = run.seg = None
                 run.dirty = True
@@ -1000,7 +1034,8 @@ class Recorder:
                     reopen.failed() if db is None else reopen.reset()
                 continue
             this_minute = int(self._clock() // 60)
-            if not (batch or names or clear_due or any(k[1] < this_minute for k in minutes)
+            if not (batch or names or clear_due or publish_due
+                    or any(k[1] < this_minute for k in minutes)
                     or any(run.dirty for run in live.values())):
                 # Nothing to write. Don't take the write lock, which the
                 # other program may be waiting for, only to give it back.
@@ -1046,6 +1081,9 @@ class Recorder:
                 at = len(batch)
                 for addr, name in names.items():
                     db.execute("UPDATE addrs SET name=? WHERE id=?", (name, addr_id(addr)))
+                if publish_due:
+                    db.execute("INSERT OR REPLACE INTO meta VALUES('retention', ?)", (json.dumps(
+                        {k: self.options[k] for k in RETENTION}, sort_keys=True),))
                 # Minutes that have ended (by the clock, so a quiet target's
                 # last minute isn't held forever) go to disk with the batch.
                 flush_minutes(before=int(self._clock() // 60))
@@ -1128,7 +1166,7 @@ class Recorder:
                         del last_rtt[key]
                 del finished[:]
                 names.clear()
-                clear_due = False
+                clear_due = publish_due = False
                 if write_failing:
                     write_failing = False
                     self._report("History recording has recovered.", kind="info")
@@ -1142,10 +1180,24 @@ class Recorder:
                 pass
 
     # --- retention and the size cap ----------------------------------------
+    def _retention(self, db: sqlite3.Connection) -> dict:
+        """The options to clean up by: this program's own, with the keys it
+        follows (see __init__) as the window last published them."""
+        if not self._follow:
+            return self.options
+        row = db.execute("SELECT value FROM meta WHERE key = 'retention'").fetchone()
+        try:
+            published = json.loads(row[0]) if row is not None else {}
+        except (TypeError, ValueError):
+            published = {}
+        if not isinstance(published, dict):
+            published = {}
+        return normalize({**self.options, **{k: published[k] for k in self._follow if k in published}})
+
     def _maintain(self, db: sqlite3.Connection) -> None:
-        o = self.options
         now = self._clock()
         try:
+            o = self._retention(db)
             db.execute("BEGIN")
             db.execute("DELETE FROM probes WHERE t < ?", (now - o["probe_days"] * 86400,))
             db.execute("DELETE FROM minutes WHERE minute < ?",
@@ -1158,7 +1210,7 @@ class Recorder:
             keep = max(o["probe_days"], o["summary_days"], o["event_days"]) * 86400
             db.execute("DELETE FROM runs WHERE ended IS NOT NULL AND ended < ?", (now - keep,))
             db.execute("COMMIT")
-            self._say_capped(db, self._cap(db, o["max_mb"] * 1024 * 1024))
+            self._say_capped(db, self._cap(db, o["max_mb"] * 1024 * 1024), o)
             db.execute("PRAGMA incremental_vacuum")
         except sqlite3.Error as exc:
             try:
@@ -1221,7 +1273,7 @@ class Recorder:
                 break                    # nothing left that can go
         return trimmed
 
-    def _say_capped(self, db: sqlite3.Connection, trimmed: List[str]) -> None:
+    def _say_capped(self, db: sqlite3.Connection, trimmed: List[str], o: dict) -> None:
         """Say, once a session for each kind, that the size limit is deleting
         it sooner than the days set for it: Settings showed 7 days of probes
         while the default 1 GB held 2.5 days of 25 targets' (2026-12 review,
@@ -1235,8 +1287,8 @@ class Recorder:
             col = "minute * 60.0" if table == "minutes" else "t"
             oldest = db.execute(f"SELECT min({col}) FROM {table}").fetchone()[0]
             back = f", and now go back {age_text(self._clock() - oldest)}" if oldest is not None else ""
-            self._report(f"The history is at its size limit ({self.options['max_mb']:,} MB): its oldest "
-                         f"{what[table]} are deleted before their {self.options[days[table]]:,} days"
+            self._report(f"The history is at its size limit ({o['max_mb']:,} MB): its oldest "
+                         f"{what[table]} are deleted before their {o[days[table]]:,} days"
                          f"{back}. Raise the limit (Settings, Recording; max_mb in a headless "
                          f"config) to keep more.", kind="info")
 

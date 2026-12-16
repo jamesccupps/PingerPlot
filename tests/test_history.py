@@ -281,6 +281,79 @@ def test_ages_read_in_the_unit_that_suits(seconds, text):
     assert history.age_text(seconds) == text
 
 
+# --- the window and the headless runner on one PC (2026-12 review, B6) ----------
+
+def _probes_aged(rec, now, ages):
+    run = rec.begin_run("t", "icmp", None, {})
+    for i, age in enumerate(ages):
+        rec.probe(run, now - age * 86400, i, 1, ROUTER, 5.0, 0)
+    rec.end_run(run)
+    assert rec.flush()
+
+
+def test_the_headless_runner_keeps_the_history_as_long_as_the_window_says(tmp_path, monkeypatch):
+    """Each program cleaned up by its own settings: a runner with no
+    "recording" in its config deleted everything past 7 days from a window
+    set to keep 90, as it started."""
+    monkeypatch.setenv("PINGERPLOT_DATA_DIR", str(tmp_path))
+    now = time.time()
+    gui = Recorder(options={"probe_days": 90}, program="gui").start()
+    _probes_aged(gui, now, (30, 20, 10, 8, 6, 1))
+    head = history.open_recorder({"targets": [{"target": "192.0.2.10"}]}, "headless")
+    head.close()                       # after its first clean-up, which runs as it starts
+    gui.close()
+    ages = sorted(round((now - p["t"]) / 86400) for p in Reader(gui.folder).probes("t", 0, now))
+    assert ages == [1, 6, 8, 10, 20, 30]
+
+
+def test_what_the_window_changes_reaches_the_runner_at_its_next_clean_up(tmp_path):
+    gui = Recorder(tmp_path, options={"probe_days": 7}, program="gui").start()
+    assert gui.flush()
+    gui.set_options({"probe_days": 30, "max_mb": 2048})
+    assert gui.flush()
+    gui.close()
+    head = Recorder(tmp_path, program="headless", follow=history.RETENTION)
+    db = sqlite3.connect(head.path, isolation_level=None)
+    try:
+        o = head._retention(db)
+    finally:
+        db.close()
+    assert (o["probe_days"], o["max_mb"], o["summary_days"]) == (30, 2048, 365)
+
+
+def test_what_a_runners_config_sets_is_its_own(tmp_path, monkeypatch):
+    monkeypatch.setenv("PINGERPLOT_DATA_DIR", str(tmp_path))
+    gui = Recorder(options={"probe_days": 90, "summary_days": 700}, program="gui").start()
+    assert gui.flush()
+    gui.close()
+    head = history.open_recorder({"recording": {"probe_days": 3}}, "headless")
+    head.close()
+    assert head.follows == ("summary_days", "event_days", "max_mb")
+    db = sqlite3.connect(head.path, isolation_level=None)
+    try:
+        o = head._retention(db)
+    finally:
+        db.close()
+    assert (o["probe_days"], o["summary_days"]) == (3, 700)
+    assert history.open_recorder({}, "gui").follows == (), "the window keeps its own"
+
+
+def test_a_runner_with_no_window_keeps_its_own_or_the_defaults(tmp_path):
+    head = Recorder(tmp_path, options={"probe_days": 5}, program="headless",
+                    follow=history.RETENTION).start()
+    assert head.flush()
+    head.close()
+    db = sqlite3.connect(head.path, isolation_level=None)
+    try:
+        assert db.execute("SELECT value FROM meta WHERE key = 'retention'").fetchone() is None, \
+            "only the window publishes"
+        assert head._retention(db)["probe_days"] == 5
+        db.execute("INSERT INTO meta VALUES('retention', 'not json')")
+        assert head._retention(db)["probe_days"] == 5
+    finally:
+        db.close()
+
+
 # --- when things go wrong -----------------------------------------------------
 
 def test_a_damaged_file_is_set_aside_and_recording_carries_on(tmp_path):
