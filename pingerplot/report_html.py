@@ -16,6 +16,7 @@ from __future__ import annotations
 import datetime
 import html
 import os
+import re
 import time
 from pathlib import Path
 from typing import List, Optional
@@ -243,6 +244,16 @@ def _routes(data: dict) -> str:
     return f"<table><thead>{head}</thead><tbody>{''.join(body)}</tbody></table>"
 
 
+def _address(text: str) -> str:
+    """An address for a table cell, free to wrap between an IPv6 address's
+    groups (<wbr> after each colon, or after "::" whole) and nowhere else.
+    Whole, an IPv6 one (up to 39 characters) is the widest thing a row
+    can't shorten, and a printed Hops table with names and networks in it
+    ran past the page's edge. Copied, it is still one address: <wbr> adds
+    no character."""
+    return re.sub(r"(:+)", r"\1<wbr>", _e(text))
+
+
 def _hops(rows: list) -> str:
     if not rows:
         return '<p class="muted">No hop answered in this range.</p>'
@@ -252,7 +263,8 @@ def _hops(rows: list) -> str:
     body = []
     for hop, router, values in rows:
         cells = ["" if router is not None else f"Hop {hop.ttl}"]
-        cells += [(_e(v), anchor == "e") for v, (_k, _t, _w, _s, anchor) in zip(values, cols)]
+        cells += [(_address(v) if key == "router" else _e(v), anchor == "e")
+                  for v, (key, _t, _w, _s, anchor) in zip(values, cols)]
         body.append(_row(cells, cls="router" if router is not None else ""))
     return f"<table><thead>{head}</thead><tbody>{''.join(body)}</tbody></table>"
 
