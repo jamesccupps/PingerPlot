@@ -2,6 +2,7 @@
 navigation, the target card, and the settings row."""
 from __future__ import annotations
 
+import re
 import sys
 import tkinter as tk
 from tkinter import ttk
@@ -50,12 +51,50 @@ class WheelScroll:
             widget.unbind_all(ev)
 
 
+# ttk steps a number box or a drop-down when the wheel turns over it. The
+# sequences differ by platform and Tk version: <MouseWheel> everywhere,
+# Button-4 and Button-5 on X11 with Tk 8.6, <TouchpadScroll> from Tk 9.
+_WHEEL_STEPS = ("TSpinbox", "TCombobox")
+_WHEEL_SEQUENCE = re.compile(r"MouseWheel|TouchpadScroll|Button(Press)?-[4-7]>")
+
+
+def guard_wheel(widget) -> None:
+    """Inside a ScrollFrame the wheel scrolls the page and nothing else.
+
+    A class binding runs before the page's own, so scrolling down Settings
+    with the pointer passing over "Probe every" took it from 2.5 to 2.0, and
+    over "Probe type" from ICMP to TCP, each saved a second later. Every
+    wheel binding of those two classes now does nothing for a widget inside
+    a ScrollFrame; anywhere else it works as Tk made it. Once per
+    interpreter does it, and calling again is harmless."""
+    root = widget.nametowidget(".")
+    inside = getattr(root, "_wheel_guard", None)
+    if inside is None:
+        def in_scroll_frame(path: str) -> int:
+            try:
+                w = root.nametowidget(path)
+            except KeyError:
+                return 0
+            while w is not None:
+                if isinstance(w, ScrollFrame):
+                    return 1
+                w = w.master
+            return 0
+        inside = root._wheel_guard = root.register(in_scroll_frame)
+    for cls in _WHEEL_STEPS:
+        for seq in root.tk.splitlist(root.tk.call("bind", cls)):
+            script = str(root.tk.call("bind", cls, seq))
+            if _WHEEL_SEQUENCE.search(seq) and inside not in script:
+                root.tk.call("bind", cls, seq, f"if {{![{inside} %W]}} {{\n{script}\n}}")
+
+
 class ScrollFrame(ttk.Frame):
     """A vertically scrolling frame. Put children in ``.inner``.
 
     The mouse wheel scrolls it while the pointer is over it, and only when
     there is something to scroll: Tk binds the wheel per widget, so the
-    binding is added on enter and removed on leave.
+    binding is added on enter and removed on leave. Number boxes and
+    drop-downs inside it leave the wheel to it (guard_wheel).
     """
 
     def __init__(self, parent, look, style: str = "TFrame") -> None:
@@ -73,6 +112,7 @@ class ScrollFrame(ttk.Frame):
         self.wheel = WheelScroll(self._scroll)
         self.bind("<Enter>", lambda _e: self.wheel.bind_all(self))
         self.bind("<Leave>", lambda _e: WheelScroll.unbind_all(self))
+        guard_wheel(self)
 
     def _on_inner(self, _e=None) -> None:
         self.canvas.configure(scrollregion=self.canvas.bbox("all"))
