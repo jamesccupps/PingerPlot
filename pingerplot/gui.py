@@ -23,6 +23,7 @@ import time
 import tkinter as tk
 import urllib.parse
 import webbrowser
+from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Dict, List, Optional, Tuple
 
@@ -218,6 +219,27 @@ def report_text(name: str, mon: Monitor, verdict: str, state: str = "",
         lines.append(verdict)
     return "\n".join(lines) + "\n"
 
+
+
+def write_session(path: str, data: dict) -> None:
+    """Save a session to ``path`` whole or not at all: written to
+    ``path.tmp``, then renamed into place. The .tmp is opened as the other
+    saves are (settings.open_temp): never through a link planted under that
+    name, which a copy run as administrator would otherwise follow, and the
+    rename would leave the session file itself a link. LinkRefused is an
+    OSError, reported like any failed save."""
+    tmp = path + ".tmp"
+    fd = settings.open_temp(Path(tmp))
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        raise
 
 class App:
     # Alerts and all-clears this close together share one notification: an
@@ -1746,10 +1768,7 @@ class App:
         if not path:
             return
         try:
-            tmp = path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump(data, fh)
-            os.replace(tmp, path)   # atomic: never leave a truncated session file
+            write_session(path, data)
         except OSError as exc:
             messagebox.showerror("Save failed", str(exc))
             return
