@@ -692,7 +692,11 @@ def test_a_read_only_file_is_left_alone_and_recording_comes_back(tmp_path, monke
         assert _set_aside_files(tmp_path) == []
         assert [e["text"] for e in Reader(tmp_path).events()] == ["recorded before"]
     finally:
-        os.chmod(path, stat.S_IREAD | stat.S_IWRITE)
+        # All of them: on Linux and macOS SQLite makes the -wal and -shm
+        # files with the database's permissions, read-only here (CI's Linux
+        # legs stayed "off" when only the database was put back).
+        for f in tmp_path.glob(history.DB_NAME + "*"):
+            os.chmod(f, stat.S_IREAD | stat.S_IWRITE)
     assert _said(rec, "on again"), rec.problem
     assert rec.problem_kind == "info"
     rec.event(None, T0 + 1, "info", "recorded after")
@@ -828,7 +832,8 @@ def test_only_corruption_counts_as_damage(error, damaged):
 
 def test_the_reason_is_given_in_words():
     why = history._why
-    assert why(sqlite3.OperationalError("attempt to write a readonly database")).startswith("it is read-only")
+    assert why(sqlite3.OperationalError("attempt to write a readonly database")).startswith(
+        "it, or the -wal or -shm file beside it, is read-only")
     assert why(sqlite3.OperationalError("database is locked")).startswith("another program has it locked")
     assert why(sqlite3.OperationalError("database or disk is full")).startswith("the disk is full")
     assert why(sqlite3.OperationalError("disk I/O error")).startswith("the disk reported an error")

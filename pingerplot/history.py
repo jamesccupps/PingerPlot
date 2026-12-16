@@ -117,7 +117,11 @@ def _why(exc: BaseException) -> str:
     """What stops the file being written, in words (SQLite's own follow)."""
     text = str(exc)
     low = text.lower()
-    for sign, words in (("readonly", "it is read-only"), ("locked", "another program has it locked"),
+    # SQLite gives the -wal and -shm files it makes the database's own
+    # permissions on Linux and macOS: making the database writable again
+    # leaves them read-only, and the same error.
+    for sign, words in (("readonly", "it, or the -wal or -shm file beside it, is read-only"),
+                        ("locked", "another program has it locked"),
                         ("full", "the disk is full"), ("i/o", "the disk reported an error")):
         if sign in low:
             return f"{words} ({text})"
