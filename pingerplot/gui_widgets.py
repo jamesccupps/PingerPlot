@@ -174,8 +174,8 @@ class Nav(ttk.Frame):
 
 
 class TargetCard(ttk.Frame):
-    """One monitored target in the list: a status dot, its name and state,
-    and the destination's numbers. Click selects; right-click or the ⋯
+    """One monitored target in the list: a status dot, its name (or its
+    label, with the name under it) and state, and the destination's numbers. Click selects; right-click or the ⋯
     button opens its menu. From the keyboard the list works like a list box:
     Tab reaches the selected card, Up and Down select the one above or below
     (``on_step``), and the Menu key or Shift+F10 opens its menu."""
@@ -194,16 +194,20 @@ class TargetCard(ttk.Frame):
         S = look.S
         self.columnconfigure(1, weight=1)
         self.dot = ttk.Label(self, text="●", style="Card.Dot.TLabel")
-        self.dot.grid(row=0, column=0, rowspan=2, sticky="n", padx=(0, S(10)), pady=(S(1), 0))
+        self.dot.grid(row=0, column=0, rowspan=3, sticky="n", padx=(0, S(10)), pady=(S(1), 0))
         self.title = ttk.Label(self, text=name, style="Card.Strong.TLabel")
         self.title.grid(row=0, column=1, sticky="w")
+        # The target under its label; there only while it has one.
+        self.under = ttk.Label(self, text="", style="Card.Muted.TLabel")
+        self.under.grid(row=1, column=1, sticky="w")
+        self.under.grid_remove()
         self.stats = ttk.Label(self, text="", style="Card.Muted.TLabel")
-        self.stats.grid(row=1, column=1, sticky="w")
+        self.stats.grid(row=2, column=1, sticky="w")
         self.more = ttk.Button(self, text=look.icon("more"), style="Card.Icon.Subtle.TButton",
                                width=0, command=self._menu_from_button)
-        self.more.grid(row=0, column=2, rowspan=2, sticky="e", padx=(S(6), 0))
+        self.more.grid(row=0, column=2, rowspan=3, sticky="e", padx=(S(6), 0))
         self.on_menu = on_menu
-        for w in (self, self.dot, self.title, self.stats):
+        for w in (self, self.dot, self.title, self.under, self.stats):
             w.bind("<Button-1>", lambda _e: on_select(self.name))
             w.bind("<Button-3>", lambda e: on_menu(self.name, e.x_root, e.y_root))
         if on_step is not None:
@@ -222,8 +226,11 @@ class TargetCard(ttk.Frame):
         self.on_menu(self.name, self.more.winfo_rootx(),
                      self.more.winfo_rooty() + self.more.winfo_height())
 
-    def update_card(self, state: str, title: str, stats: str, selected: bool) -> None:
-        key = (state, title, stats, selected, self.look.c["bg"])
+    def update_card(self, state: str, title: str, stats: str, selected: bool,
+                    under: str = "") -> None:
+        """``title`` is the target or its label; ``under``, the target when
+        the title is its label."""
+        key = (state, title, under, stats, selected, self.look.c["bg"])
         if key == self._state:
             return                      # nothing changed: don't make Tk relayout
         self._state = key
@@ -234,6 +241,8 @@ class TargetCard(ttk.Frame):
         self.dot.configure(foreground=self.look.c[self.DOTS.get(state, "text3")],
                            text="○" if state in self.RINGS else "●")
         self.title.configure(text=title)
+        self.under.configure(text=under)
+        self.under.grid() if under else self.under.grid_remove()
         self.stats.configure(text=stats)
 
 

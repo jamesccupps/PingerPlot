@@ -15,6 +15,14 @@ from . import __version__, monitor, settings, tcpudp, winplatform
 from .gui_widgets import ScrollFrame, section, setting_row
 
 REPO_URL = "https://github.com/jamesccupps/PingerPlot"
+LABEL_MAX = 48      # characters: a label is for a card in a narrow list
+
+
+def clean_label(text) -> str:
+    """A target's label as it's kept: one line, trimmed, at most LABEL_MAX
+    characters. Anything that isn't text (a hand-edited settings.json) is
+    no label."""
+    return " ".join(text.split())[:LABEL_MAX].rstrip() if isinstance(text, str) else ""
 
 # start() keyword, kind, default, and the key it has always had in
 # settings.json (the names predate this form, and old files must still load).
@@ -317,9 +325,10 @@ class SettingsPage(ScrollFrame):
 # --- one target's settings ---------------------------------------------------------
 
 class EditTargetDialog(tk.Toplevel):
-    """A running (or stopped) target's own settings. Applying restarts it with
-    them: its hops, graph and events start over, as a restart always has, and
-    what it recorded stays in History. "Its history starts again" read as
+    """A running (or stopped) target's own settings, and its label. Applying
+    restarts it with them (a new label alone doesn't): its hops, graph and
+    events start over, as a restart always has, and what it recorded stays
+    in History. "Its history starts again" read as
     the recorded History being lost."""
 
     def __init__(self, app, name: str) -> None:
@@ -335,6 +344,11 @@ class EditTargetDialog(tk.Toplevel):
         self.ov.load_options(mon.start_options() if mon is not None else app.defaults.to_options())
         if mon is not None:
             self.ov["log_path"].set(monitor.log_path_template(mon.log_path, name))
+        self.label_var = tk.StringVar(master=self, value=app.target_label(name))
+        try:
+            self._loaded_options = self.ov.to_options()
+        except ValueError:
+            self._loaded_options = None
 
         foot = ttk.Frame(self, padding=(S(24), S(12)))
         foot.pack(side="bottom", fill="x")
@@ -349,6 +363,11 @@ class EditTargetDialog(tk.Toplevel):
         scroll.pack(side="top", fill="both", expand=True)
         body = ttk.Frame(scroll.inner, padding=(S(24), 0, S(24), S(16)))
         body.pack(fill="both", expand=True)
+        card = section(body, look, "Target")
+        setting_row(card, look, "Label",
+                    f"Shown on its card above {name}, like Front office router. {name} is still "
+                    "what's probed and what History lists. A new label alone doesn't restart it.",
+                    _entry(self.label_var, 24), first=True)
         build_option_form(body, look, self.ov, lambda: browse_log_into(self.ov["log_path"], self),
                           target=name)
         self.bind("<Escape>", lambda _e: self.destroy())
@@ -360,4 +379,9 @@ class EditTargetDialog(tk.Toplevel):
             messagebox.showwarning("Check the settings", str(exc), parent=self)
             return
         self.destroy()
+        self.app.set_target_label(self.name, self.label_var.get())
+        mon = self.app._monitors.get(self.name)
+        if opts == self._loaded_options and mon is not None and mon.running:
+            self.app._refresh_once()        # only the label changed: no restart for that
+            return
         self.app._start(self.name, opts)

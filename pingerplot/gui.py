@@ -32,7 +32,8 @@ from . import gui_hopinfo, gui_recording, headless, investigate, locating, troub
 from .gui_charts import (BAD_MS, WARN_MS, Ink, clock, draw_graph, draw_map, draw_timeline, fmt_ms,
                          fmt_span, row_tag)
 from .gui_history import HistoryPage
-from .gui_settings import REPO_URL, EditTargetDialog, OptionVars, SettingsPage, full_log_path
+from .gui_settings import (REPO_URL, EditTargetDialog, OptionVars, SettingsPage, clean_label,
+                           full_log_path)
 from .gui_updates import Updates
 from .gui_widgets import (Nav, ScrollFrame, TargetCard, WheelScroll, bind_context_menu, fit_columns,
                           side_scroll)
@@ -234,6 +235,9 @@ class App:
         self._active: Optional[str] = None           # which one the detail shows
         self._empty = Monitor()                      # placeholder when nothing selected
         self._loaded: "set[str]" = set()             # offline sessions, not live targets
+        # Each target's label ("Front office router"), shown on its card;
+        # the target itself is what's probed and what History lists.
+        self._target_labels: Dict[str, str] = {}
         # Where routers are and whose network: looked up while monitoring
         # (Settings -> Look up where routers are), answers kept a month.
         self.geo = geoip.GeoResolver(settings.config_dir() / geoip.CACHE_NAME)
@@ -1104,6 +1108,19 @@ class App:
         if select:
             self._activate(target)
 
+    def target_label(self, name: str) -> str:
+        return self._target_labels.get(name, "")
+
+    def set_target_label(self, name: str, label: str) -> None:
+        """Set (or, empty, remove) ``name``'s label. One that only repeats
+        the target is no label."""
+        label = clean_label(label)
+        if label and label.lower() != name.lower():
+            self._target_labels[name] = label
+        else:
+            self._target_labels.pop(name, None)
+        self._save_soon()
+
     def _activate(self, name: Optional[str]) -> None:
         """Show ``name`` in the detail views, from a clean slate."""
         self._active = name
@@ -1206,6 +1223,7 @@ class App:
             return
         self._monitors.pop(name).shutdown()
         self._loaded.discard(name)
+        self._target_labels.pop(name, None)
         card = self._cards.pop(name, None)
         if card is not None:
             card.destroy()
@@ -1493,6 +1511,9 @@ class App:
         # gave every target the same values.
         data["target_options"] = {n: m.start_options() for n, m in self._monitors.items()
                                   if n not in self._loaded}
+        for name, opts in data["target_options"].items():
+            if self._target_labels.get(name):
+                opts["label"] = self._target_labels[name]
         if self._elevated:
             # Only written back, never opened: a path set in this session is
             # the one saved, and an empty box here means "not used", not "off".
@@ -1611,6 +1632,7 @@ class App:
                 continue
             opts = saved.get(name)
             if isinstance(opts, dict):
+                self.set_target_label(name, opts.get("label"))
                 opts = {k: v for k, v in opts.items() if k in monitor.START_OPTION_KEYS
                         and not (self._elevated and k == "log_path")}
             else:
@@ -1974,7 +1996,9 @@ class App:
                          f"{fmt_ms(avg)} ms" if avg is not None else "no reply",
                          f"MOS {score:.1f}" if score is not None else ""]
                 stats = "  ·  ".join(p for p in parts if p)
-            card.update_card(state, name, stats, selected=(name == self._active))
+            label = self._target_labels.get(name, "")
+            card.update_card(state, label or name, stats, selected=(name == self._active),
+                             under=name if label else "")
         # With 25 targets the one alerting was often below the fold. They
         # go first, each group in the list's own order, so a clear puts a
         # target back where it was.
@@ -2023,7 +2047,8 @@ class App:
             self._set_banner([])
             return
         shown = name if not target_ip or target_ip == name else f"{name}  ({target_ip})"
-        self.detail_title.configure(text=shown)
+        label = self._target_labels.get(name, "")
+        self.detail_title.configure(text=f"{label}  ·  {shown}" if label else shown)
         self.detail_status.configure(text=self._describe(mon, status))
         self.pause_btn.configure(text="Resume" if (mon.running and mon.paused) else "Pause")
         self.pause_btn.state(["!disabled"] if (mon.running and not loaded) else ["disabled"])
