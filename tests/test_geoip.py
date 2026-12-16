@@ -33,6 +33,16 @@ def test_request_dedups_public():
     assert r._q.qsize() == 1
 
 
+def test_what_is_queued_can_be_forgotten_and_asked_for_again():
+    r = geoip.GeoResolver()
+    r.request("8.8.8.8")
+    r.request("10.0.0.1")                 # private: answered at once, never queued
+    r.forget_queued()
+    assert r._q.empty() and "8.8.8.8" not in r._seen and "10.0.0.1" in r._seen
+    r.request("8.8.8.8")
+    assert r._q.qsize() == 1
+
+
 def test_lookup_parses_and_caches(monkeypatch):
     payload = {"success": True, "latitude": 37.75, "longitude": -122.4,
                "city": "Somewhere", "region": "CA", "country": "US",
@@ -206,6 +216,22 @@ def test_stop_then_start_during_a_lookup_leaves_a_working_worker(monkeypatch):
         assert r._thread.is_alive(), "and the worker started since is the one that stays"
     finally:
         r.stop()
+
+
+def test_a_stopped_worker_sends_nothing_more(monkeypatch):
+    """The worker waits on the queue for up to half a second at a time. One
+    told to stop in that time still took the next address and looked it up."""
+    monkeypatch.setattr(geoip, "_is_public", lambda ip: True)     # nothing is sent: _lookup is faked
+    asked = []
+    r = geoip.GeoResolver()
+    r._lookup = lambda ip: asked.append(ip)
+    r.start()
+    time.sleep(0.1)                     # it is waiting on the empty queue
+    r.stop()
+    r.request("203.0.113.9")
+    r._thread.join(5)
+    assert not r._thread.is_alive() and asked == []
+    assert "203.0.113.9" not in r._seen and "203.0.113.9" not in r.cache, "it can be asked for again"
 
 
 def test_addresses_that_arent_global_stay_home():

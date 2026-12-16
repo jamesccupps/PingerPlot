@@ -1,9 +1,10 @@
 """Where a hop's router is and whose network: the table columns, the Details
 window, and the lookups that feed them (faked: nothing goes to the network)."""
 import json
+import threading
 import time
 
-from pingerplot import gui_hopinfo, history
+from pingerplot import geoip, gui_hopinfo, history
 from pingerplot.locating import Locator
 from pingerplot.geoip import GeoInfo, GeoResolver
 
@@ -153,3 +154,95 @@ def test_details_list_the_routers_seen_at_that_hop(app):
     finally:
         win.destroy()
     assert history.Reader().runs("svc.example.com")
+
+
+# --- "Look up where routers are" off: only the Map asks, while it's on screen ------
+
+def _faked_lookups(app, monkeypatch):
+    """Lookups that go nowhere, and documentation addresses standing in for
+    public ones: the worker may run in these tests."""
+    asked = []
+    monkeypatch.setattr(geoip, "_is_public", lambda ip: True)
+    monkeypatch.setattr(geoip, "_MIN_INTERVAL", 0.0)
+    app.geo._lookup = lambda ip: asked.append(ip)
+    return asked
+
+
+def test_with_lookups_off_the_worker_stops_when_the_map_is_left(app, monkeypatch):
+    """It was started by the first look at the Map and never stopped, so from
+    then on whatever anything queued went out. The test window is withdrawn,
+    as in the tray: the Map isn't on screen."""
+    asked = _faked_lookups(app, monkeypatch)
+    out, back = threading.Event(), threading.Event()
+
+    def lookup(ip):
+        asked.append(ip)
+        out.set()
+        back.wait(10)                       # the answer is slow to come
+
+    app.geo._lookup = lookup
+    app.lookup_var.set(False)
+    assert not app._geo_started
+    app.geo._thread.join(5)                 # the worker lookups-on started has left
+    showing = [True]
+    monkeypatch.setattr(app, "_map_showing", lambda: showing[0], raising=False)
+    app.detail_nav.select("map")
+    try:
+        app._draw_map()
+        assert app._geo_started and app.geo._thread.is_alive(), "the Map asks while it's on screen"
+        app._refresh_once()
+        assert app._geo_started, "and goes on asking while it stays there"
+        app.geo.request("203.0.113.7")
+        assert out.wait(5)
+        app.geo.request("203.0.113.8")      # still waiting its turn when the Map is left
+        showing[0] = False                  # another view, the Settings page, the tray
+        app._refresh_once()
+        assert not app._geo_started and app.geo._stop.is_set()
+        back.set()
+        app.geo._thread.join(5)
+        assert asked == ["203.0.113.7"], "nothing goes out once the Map is left"
+        assert app.geo._q.empty() and "203.0.113.8" not in app.geo._seen, "nor at the next Map visit"
+    finally:
+        back.set()
+        app.detail_nav.select("hops")
+        app.geo.stop()
+
+
+def test_the_real_check_is_whether_the_map_canvas_is_on_screen(app):
+    assert app._map_showing() is False, "a withdrawn window shows no Map"
+
+
+def test_switching_lookups_off_drops_what_was_queued(app, monkeypatch):
+    _faked_lookups(app, monkeypatch)
+    app.geo._thread.join(5)                 # the fixture stopped the worker: nothing takes from the queue
+    app.geo.request("203.0.113.7")          # queued while lookups were on
+    assert app.geo._q.qsize() == 1
+    app.lookup_var.set(False)
+    assert app.geo._q.empty(), "it would have gone out at the next Map visit"
+    app.geo.request("203.0.113.7")
+    assert app.geo._q.qsize() == 1, "the Map can still ask about it"
+    app.geo.forget_queued()
+
+
+def test_details_ask_about_routers_only_with_lookups_on(app, monkeypatch):
+    """Details queued every router seen at the hop, whatever the setting."""
+    _faked_lookups(app, monkeypatch)
+    now = time.time()
+    rec = app.recorder
+    run = rec.begin_run("svc.example.com", "icmp", None, {})
+    for i, addr in enumerate(["198.51.100.1", "198.51.100.2"] * 30):
+        rec.probe(run, now - 3600 + i, i, 3, addr, 5.0, 0)
+    rec.end_run(run)
+    rec.flush()
+    app._active = "svc.example.com"
+    seen_at_the_hop = {"198.51.100.1", "198.51.100.2"}
+    app.lookup_var.set(False)
+    app.geo._thread.join(5)                 # the stopped worker has left
+    gui_hopinfo.HopDetails(app, "svc.example.com", 3, "198.51.100.1", CHICAGO_NAME).destroy()
+    assert not seen_at_the_hop & app.geo._seen and app.geo._q.empty()
+    app.lookup_var.set(True)
+    try:
+        gui_hopinfo.HopDetails(app, "svc.example.com", 3, "198.51.100.1", CHICAGO_NAME).destroy()
+        assert seen_at_the_hop <= app.geo._seen
+    finally:
+        app.geo.stop()

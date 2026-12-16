@@ -188,7 +188,8 @@ class App:
             var.trace_add("write", lambda *_a: self._save_soon())
         for var in self.recording.vars.values():
             var.trace_add("write", lambda *_a: (self._save_soon(), self._apply_recording_soon()))
-        self.lookup_var.trace_add("write", lambda *_a: (self._save_soon(), self._apply_lookups()))
+        self.lookup_var.trace_add("write",
+                                  lambda *_a: (self._save_soon(), self._apply_lookups(switched=True)))
         self._apply_lookups()
         root.protocol("WM_SAVE_YOURSELF", self._save_settings)
 
@@ -1134,15 +1135,27 @@ class App:
         gui_recording.clear_history(self)
 
     # --- where routers are ----------------------------------------------------
-    def _apply_lookups(self) -> None:
-        """On: look routers up while monitoring. Off: stop, and the Map goes
-        back to asking only while it's open."""
-        if self.lookup_var.get():
+    def _map_showing(self) -> bool:
+        """Whether the Map is on screen: its view chosen, the Targets page
+        up, the window neither minimized nor in the tray."""
+        return bool(self.map_canvas.winfo_viewable())
+
+    def _apply_lookups(self, switched: bool = False) -> None:
+        """On: look routers up while monitoring. Off: only the Map asks, and
+        only while it's on screen. Run every refresh, so leaving the Map or
+        hiding the window stops the worker; it used to run on from the first
+        Map visit, sending whatever anything queued. ``switched``: the
+        setting just changed, and what was queued under the old one goes."""
+        on = bool(self.lookup_var.get())
+        if switched and not on:
+            self.geo.forget_queued()
+        if on or self._map_showing():
             if not self._geo_started:
                 self.geo.start()
                 self._geo_started = True
         elif self._geo_started:
             self.geo.stop()
+            self.geo.forget_queued()        # the next Map asks for what it shows
             self._geo_started = False
 
     def _feed_lookups(self) -> None:
@@ -1444,6 +1457,7 @@ class App:
         self._follow_system_theme()
         self._update_header()
         self._update_tray()
+        self._apply_lookups()   # before the return: in the tray the Map isn't on screen
         if self.root.state() == "withdrawn":
             return              # in the tray: nothing on screen to update
         self._feed_lookups()
@@ -1700,9 +1714,7 @@ class App:
     def _draw_map(self) -> None:
         if self.detail_nav.current != "map":
             return
-        if not self._geo_started:      # lookups off: talk to ipwho.is only while
-            self.geo.start()           # the Map view is open
-            self._geo_started = True
+        self._apply_lookups()          # lookups off: ipwho.is is asked only while the Map shows
         views, _s, _ip, _in = self.monitor.snapshot()
         where = self._locator(views=views)
         caption = draw_map(self.map_canvas, self._ink(), views, self.geo,

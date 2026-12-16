@@ -101,7 +101,8 @@ class HopDetails(tk.Toplevel):
             tree.insert("", "end", values=("Nothing recorded yet (or history is off).", "", "", "", ""))
         total = sum(r.recv for r in seen) or 1
         for r in seen:
-            app.geo.request(r.addr)
+            if app.lookup_var.get():        # off: only the Map asks about routers
+                app.geo.request(r.addr)
             tree.insert("", "end", values=(r.addr, locator.where(r.addr, r.name, r.rtt_min).text,
                                            f"{r.recv / total * 100:.0f}%", fmt_ms(r.avg),
                                            fmt_ms(r.rtt_max)))

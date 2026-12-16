@@ -4,8 +4,10 @@ Public hop addresses are looked up (free, HTTPS, no key) on a background
 thread, one at a time and 0.8 s apart. Since 1.5 this runs while monitoring,
 not only when the Map is open, so the hop table, the History page and the map
 can say where a router is and whose it is; Settings -> "Look up where routers
-are" turns it off. Only router addresses are sent: private, LAN, carrier-NAT
-and other non-global addresses never are.
+are" turns it off, and then only the Map asks, while it is on screen (the
+window starts and stops the worker, and drops what's queued). Only router
+addresses are sent: private, LAN, carrier-NAT and other non-global addresses
+never are.
 
 Answers are kept on disk (``lookups.json`` in the settings folder) and asked
 again after 30 days, so a router is looked up about once a month, however
@@ -245,6 +247,18 @@ class GeoResolver:
             return
         self._q.put(ip)
 
+    def forget_queued(self) -> None:
+        """Drop what is waiting to be asked; it can be asked for again. With
+        lookups switched off only the Map asks, so what was queued before
+        that, or for a Map since left, must not go out the next time the
+        worker runs."""
+        with self._lock:
+            while True:
+                try:
+                    self._seen.discard(self._q.get_nowait())
+                except queue.Empty:
+                    return
+
     def get(self, ip: str | None) -> GeoInfo | None:
         if not ip:
             return None
@@ -310,6 +324,12 @@ class GeoResolver:
                 if self._dirty and time.monotonic() - self._last_save > _SAVE_EVERY_S:
                     self.save()
                 continue
+            if stop.is_set():
+                # Told to stop while waiting for this one: stopped means
+                # nothing more is sent. Forgotten, so it can be asked again.
+                with self._lock:
+                    self._seen.discard(ip)
+                return
             self._process(ip)
             if self._dirty and time.monotonic() - self._last_save > _SAVE_EVERY_S:
                 self.save()
