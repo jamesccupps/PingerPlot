@@ -29,11 +29,11 @@ import time
 import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
-from typing import Dict, List, Optional
+from typing import Callable, Dict, List, Optional
 
 from . import gui_hopinfo, history, investigate, locating, settings
 from .gui_charts import fmt_ms, nice_max
-from .gui_widgets import Nav, fit_columns, side_scroll
+from .gui_widgets import Nav, address_width, fit_columns, side_scroll
 from .model import csv_safe
 
 RANGES = (("Last hour", 3600), ("Last 6 hours", 6 * 3600), ("Last 24 hours", 86400),
@@ -131,6 +131,7 @@ HOP_COLUMNS = (
     ("loss", "Loss", 60, False, "e"), ("avg", "Avg", 60, False, "e"),
     ("min", "Best", 60, False, "e"), ("max", "Worst", 60, False, "e"),
     ("jitter", "Jitter", 60, False, "e"))
+_ROUTER_WIDTH = next(width for key, _t, width, _s, _a in HOP_COLUMNS if key == "router")   # IPv4's
 
 
 def hop_rows(hops: List[investigate.HopRow], where: locating.Locator, geo) -> list:
@@ -339,6 +340,8 @@ class HistoryPage(ttk.Frame):
         self._asleep = False             # the timer stopped while the window was hidden
         self._swatches: Dict[str, tk.PhotoImage] = {}
         self._shown_rows: Dict[str, dict] = {}
+        self._fits: Dict[str, Callable[..., None]] = {}     # each table's fit_columns, by widget
+        self._router_width = 0           # the Hops table's Address column, as last fitted
 
         bar = ttk.Frame(self)
         bar.pack(side="top", fill="x")
@@ -407,7 +410,8 @@ class HistoryPage(ttk.Frame):
             tree.column(key, width=S(width), stretch=False, anchor=anchor)
         # The text columns (stretch=True above) give way, down to 70 px,
         # before any number is pushed out of view.
-        fit_columns(tree, {key: (S(width), S(70)) for key, _t, width, stretch, _a in cols if stretch})
+        self._fits[str(tree)] = fit_columns(
+            tree, {key: (S(width), S(70)) for key, _t, width, stretch, _a in cols if stretch})
         vsb = ttk.Scrollbar(card, orient="vertical", command=tree.yview, style="Card.Vertical.TScrollbar")
         tree.configure(yscrollcommand=vsb.set)
         vsb.pack(side="right", fill="y")
@@ -425,7 +429,24 @@ class HistoryPage(ttk.Frame):
     def _build_hops(self, host):
         card, self.hops_tree = self._table(host, HOP_COLUMNS, tree_col=("Hop", 70))
         self.hops_tree.bind("<<TreeviewSelect>>", lambda _e: self._pick_hop())
+        self.hops_tree.bind("<Configure>", self._fit_router_column, add="+")
+        self._router_width = self.app.s(_ROUTER_WIDTH)
         return card
+
+    def _fit_router_column(self, _event=None) -> None:
+        """The Hops table's Address column, as wide as its widest router
+        (gui_widgets.address_width: an IPv6 one runs to 39 characters), the
+        text columns giving up the room; at its IPv4 width otherwise."""
+        tree, S = self.hops_tree, self.app.s
+        hops = self.data["hops"] if self.data else []
+        others = S(70) + sum(S(70) if stretch else S(width)
+                             for key, _t, width, stretch, _a in HOP_COLUMNS if key != "router")
+        width = address_width(tree, self.app.look.font(), {r.addr for h in hops for r in h.routers},
+                              S(_ROUTER_WIDTH), tree.winfo_width() - others - 4, S(16))
+        if width != self._router_width:
+            self._router_width = width
+            tree.column("router", width=width)
+            self._fits[str(tree)]()
 
     def _build_events(self, host):
         S = self.app.s
@@ -737,6 +758,7 @@ class HistoryPage(ttk.Frame):
             else:
                 rows.append((f"{parent}/{router.addr}", parent, dict(text="", values=values)))
         sync_tree(tree, rows, self._shown_rows.setdefault("hops", {}))
+        self._fit_router_column()
 
     def _fill_events(self) -> None:
         if self.data is None:

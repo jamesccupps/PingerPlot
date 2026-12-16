@@ -161,3 +161,46 @@ def test_the_details_router_column_holds_an_ipv6_address(app):
     assert _details_router_column(app, "v4.example.net", ["192.0.2.1", "192.0.2.2"]) == app.s(140)
     width = _details_router_column(app, "v6.example.net", ["2001:db8:5555:6666:7777:8888:9999:aaaa", LONG])
     assert width >= app._text_px("2001:db8:5555:6666:7777:8888:9999:aaaa")
+
+
+def _history_page(app, target, addresses):
+    import time
+    now = time.time()
+    rec = app.recorder
+    run = rec.begin_run(target, "icmp", None, {})
+    for i in range(30):
+        for ttl, addr in enumerate(addresses, 1):
+            rec.probe(run, now - 1800 + i, i, ttl, addr, 3.0, 0)
+    rec.end_run(run)
+    rec.flush()
+    app._show_page("history", target)
+    page = app.history_page
+    deadline = time.monotonic() + 10
+    while page.data is None or page.data.get("target") != target:
+        assert time.monotonic() < deadline, "the history never loaded"
+        while not app._ui_jobs.empty():
+            app._ui_jobs.get()()
+        time.sleep(0.02)
+    app.root.update()
+    return page
+
+
+def test_the_history_hops_table_holds_an_ipv6_router(app, monkeypatch):
+    """The Hops table's Address column was 130 px, for IPv4."""
+    page = _history_page(app, "v6.example.net", [LONG, "2001:db8::9"])
+    monkeypatch.setattr(page.hops_tree, "winfo_width", lambda: 2000)
+    page._fit_router_column()
+    tree = page.hops_tree
+    assert tree.item(tree.get_children()[0], "values")[0] == LONG
+    assert int(tree.column("router", "width")) >= app._text_px(LONG)
+    # A narrow page: never so wide that the numbers go out of view.
+    monkeypatch.setattr(page.hops_tree, "winfo_width", lambda: 700)
+    page._fit_router_column()
+    assert int(tree.column("router", "width")) == app.s(130)
+
+
+def test_an_ipv4_history_keeps_its_address_width(app, monkeypatch):
+    page = _history_page(app, "v4.example.net", ["192.0.2.1", "192.0.2.9"])
+    monkeypatch.setattr(page.hops_tree, "winfo_width", lambda: 2000)
+    page._fit_router_column()
+    assert int(page.hops_tree.column("router", "width")) == app.s(130)
