@@ -1283,6 +1283,26 @@ class Monitor:
             strict_source=bool(self.source_ip),
         )
 
+    def _follow_local_ip(self) -> None:
+        """TCP and UDP probes leave from, and their replies are captured on,
+        this computer's address toward the target. It was read once, at the
+        start: a laptop moved from Wi-Fi to a dock, or a VPN coming up, left
+        every later round binding an address that was gone, so the capture
+        failed, the round fell back to one hop at a time (15 hops at 3 s
+        each), the routers read 100% loss, and nothing said why. Asked again
+        each round (no packet is sent to ask), unless the user chose it."""
+        if self.source_ip or not self.target_ip:
+            return
+        try:
+            now = tcpudp.local_ip_for(self.target_ip)
+        except OSError:
+            return                      # no route this instant: the probes will say so
+        if now != self._local_ip:
+            if self._local_ip not in ("", "0.0.0.0"):
+                self._log_event("info", f"This computer's address toward {self.target_input} changed "
+                                        f"from {self._local_ip} to {now}; probing from {now}")
+            self._local_ip = now
+
     def _gather_range(self, lo: int, hi: int,
                       gen: Optional[int] = None) -> Dict[int, icmp.PingResult]:
         """Probe TTLs lo..hi. ICMP fans out across the pool (honouring send
@@ -1293,6 +1313,7 @@ class Monitor:
         the same reason the rest of the worker does. Optional only because a
         test may call this directly with no run in progress."""
         if self.packet_type != "icmp":
+            self._follow_local_ip()
             return tcpudp.probe_path(self.target_ip, range(lo, hi + 1), self.timeout_ms,
                                      self.packet_type, self.port, self._local_ip,
                                      self._payload, self._tos,

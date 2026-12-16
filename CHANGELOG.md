@@ -44,6 +44,12 @@ outages, which the tests never had, and these are what it found.
   host that answers: a lost probe, a line in Events when the port closes and
   when it opens again, and "port 443 is closed" in the loss alert. A port
   that is closed from the start alerts too.
+- **TCP and UDP modes kept using an address the computer no longer had.** This
+  computer's own address was read once, when a target started. After a laptop
+  moved from Wi-Fi to a dock, or a VPN came up, every round took one reply
+  timeout per hop instead of one in all, the routers read 100% loss, and
+  nothing said why. The address is now asked for every round, and a change is
+  a line in Events. An address you chose yourself is never replaced.
 - **A dead destination looked healthy in the window.** A target that never
   answers got a green card and "Destination: 0% loss", both taken from the
   last router that did answer. It now has a gray ring, "No reply from the
