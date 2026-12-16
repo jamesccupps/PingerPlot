@@ -1,6 +1,7 @@
 """Tests for the geoip helper: public/private classification and the resolver's
 dedup/caching. urlopen is mocked — no real network."""
 import json
+import threading
 import time
 
 import pytest
@@ -161,6 +162,48 @@ def test_an_unexpected_exception_is_counted_not_fatal(monkeypatch):
         assert r.failures == 1
         assert r._thread.is_alive()
         assert "8.8.8.8" not in r.cache, "a surprise is no answer about the address"
+    finally:
+        r.stop()
+
+
+def test_stop_then_start_during_a_lookup_leaves_a_working_worker(monkeypatch):
+    """"Look up where routers are" switched off and on again (or the Map
+    opened) while a lookup was out: the stopped worker still counted as
+    running, start() did nothing, and when the lookup came back the worker
+    left. No router was looked up again until PingerPlot was restarted."""
+    monkeypatch.setattr(geoip, "_is_public", lambda ip: True)     # nothing is sent: _lookup is faked
+    monkeypatch.setattr(geoip, "_MIN_INTERVAL", 0.0)
+    first, second = "203.0.113.1", "203.0.113.2"
+    in_flight, release = threading.Event(), threading.Event()
+
+    def lookup(ip):
+        if ip == first:
+            in_flight.set()
+            release.wait(10)            # a slow answer (the real timeout is 6 s)
+        return geoip.make_info(42.36, -71.06, "Boston")
+
+    r = geoip.GeoResolver()
+    r._lookup = lookup
+    r.start()
+    try:
+        r.request(first)
+        assert in_flight.wait(5)
+        r.stop()
+        r.start()                       # with the first lookup still out
+        r.request(second)
+        deadline = time.monotonic() + 3.0
+        while r.get(second) is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert r.get(second) is not None, "no worker took the next lookup"
+        assert r._thread.is_alive() and not r._stop.is_set()
+    finally:
+        release.set()
+    try:
+        deadline = time.monotonic() + 3.0
+        while r.get(first) is None and time.monotonic() < deadline:
+            time.sleep(0.01)
+        assert r.get(first) is not None, "the lookup that was out still counts"
+        assert r._thread.is_alive(), "and the worker started since is the one that stays"
     finally:
         r.stop()
 

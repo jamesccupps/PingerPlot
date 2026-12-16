@@ -147,7 +147,8 @@ class GeoResolver:
         self._seen: set[str] = set()
         self._retry_at: dict[str, float] = {}        # ip -> monotonic time it may be retried
         self._lock = threading.Lock()
-        self._stop = threading.Event()
+        self._save_lock = threading.Lock()           # stop() saves on the caller's thread
+        self._stop = threading.Event()               # the current worker's; see start()
         self._thread: threading.Thread | None = None
         self._clock = clock
         self._cache_path = Path(cache_path) if cache_path is not None else None
@@ -198,25 +199,32 @@ class GeoResolver:
                           else asdict(self.cache[ip])} for ip, t in entries}
             self._dirty = False
         tmp = self._cache_path.with_name(self._cache_path.name + ".tmp")
-        try:
-            self._cache_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(tmp, "w", encoding="utf-8") as fh:
-                json.dump({"version": 1, "hosts": hosts}, fh)
-            os.replace(tmp, self._cache_path)
-            self._last_save = time.monotonic()
-            return True
-        except (OSError, TypeError, ValueError):
+        with self._save_lock:
             try:
-                tmp.unlink()
-            except OSError:
-                pass
-            return False
+                self._cache_path.parent.mkdir(parents=True, exist_ok=True)
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump({"version": 1, "hosts": hosts}, fh)
+                os.replace(tmp, self._cache_path)
+                self._last_save = time.monotonic()
+                return True
+            except (OSError, TypeError, ValueError):
+                try:
+                    tmp.unlink()
+                except OSError:
+                    pass
+                return False
 
     def start(self) -> None:
-        if self._thread and self._thread.is_alive():
+        if self._thread and self._thread.is_alive() and not self._stop.is_set():
             return
-        self._stop.clear()
-        self._thread = threading.Thread(target=self._worker, daemon=True)
+        # A worker told to stop can be inside a lookup for another 6 s. It
+        # counted as "running", so a start() in that time did nothing, and
+        # when the lookup returned the worker saw its flag and left: no
+        # lookups from then on. It keeps that flag; the new worker gets its
+        # own, and the two overlap only until that one lookup returns.
+        if self._stop.is_set():
+            self._stop = threading.Event()
+        self._thread = threading.Thread(target=self._worker, args=(self._stop,), daemon=True)
         self._thread.start()
 
     def stop(self) -> None:
@@ -291,10 +299,10 @@ class GeoResolver:
             self._paused_until = time.monotonic() + wait
             self.paused = f"{why}; trying again in {max(1, round(wait / 60))} min"
 
-    def _worker(self) -> None:
-        while not self._stop.is_set():
+    def _worker(self, stop: threading.Event) -> None:
+        while not stop.is_set():
             if self._held():
-                self._stop.wait(5.0)
+                stop.wait(5.0)
                 continue
             try:
                 ip = self._q.get(timeout=0.5)
@@ -305,7 +313,7 @@ class GeoResolver:
             self._process(ip)
             if self._dirty and time.monotonic() - self._last_save > _SAVE_EVERY_S:
                 self.save()
-            self._stop.wait(_MIN_INTERVAL)
+            stop.wait(_MIN_INTERVAL)
 
     def _process(self, ip: str) -> None:
         try:
