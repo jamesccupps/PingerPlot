@@ -244,9 +244,9 @@ def test_addresses_that_arent_global_stay_home():
                "fec0::1",                                   # site-local
                "::ffff:100.64.0.1", "::ffff:8.8.8.8",       # IPv4-mapped
                "2002:c000:0204::1", "2001:0::1",            # 6to4, Teredo
-               "fe80::1%eth0", "2606:4700::1111%x"):        # scoped
+               "fe80::1%eth0", "2606:4700:4700::1111%x"):   # scoped
         assert geoip._is_public(ip) is False, ip
-    assert geoip._is_public("2606:4700::1111") is True
+    assert geoip._is_public("2606:4700:4700::1111") is True   # a public resolver
 
 
 def test_the_url_carries_the_canonical_address(monkeypatch):
@@ -264,5 +264,5 @@ def test_the_url_carries_the_canonical_address(monkeypatch):
     monkeypatch.setattr(geoip.urllib.request, "urlopen",
                         lambda req, timeout=None: seen.append(req.full_url) or Resp())
     with pytest.raises(geoip.NotAnAnswer):
-        geoip.GeoResolver()._lookup("2606:4700:0000::1111")
-    assert seen[0].startswith("https://ipwho.is/2606:4700::1111?")
+        geoip.GeoResolver()._lookup("2606:4700:4700:0000::1111")
+    assert seen[0].startswith("https://ipwho.is/2606:4700:4700::1111?")
