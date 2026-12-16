@@ -54,6 +54,7 @@ MAX_EVENT_ROWS = 2000
 SERIES_BUCKETS = 600        # points across the chart at most
 LIVE_REFRESH_MS = 30_000    # after a load ends, the next for a range up to now
 BUSY_AFTER_MS = 400         # a load that takes longer says so
+BAND_HEADROOM = 3.0         # the axis shows the best-to-worst band up to this times the top average
 
 
 def _when(t: float, span: float) -> str:
@@ -144,7 +145,13 @@ def draw_chart(c, ink, data: dict, dark: bool, hop: Optional[int]) -> None:
 
     points = data["series"]
     avgs = [p.avg for p in points if p.avg is not None]
-    y_max = nice_max(max(10.0, (max(avgs) if avgs else 50.0) * 1.1))
+    peak = max(avgs) if avgs else 50.0
+    worst = max((p.rtt_max for p in points if p.avg is not None and p.rtt_max is not None),
+                default=peak)
+    # Room for the best-to-worst band up to three times the highest average:
+    # scaled to one two-second spike, a month of 20 ms would be a flat line
+    # along the bottom. A worse reply runs the band off the top.
+    y_max = nice_max(max(10.0, peak * 1.1, min(worst, peak * BAND_HEADROOM)))
 
     def Y(v):
         return y_base + (y_top - y_base) * (min(v, y_max) / y_max)
@@ -173,8 +180,8 @@ def draw_chart(c, ink, data: dict, dark: bool, hop: Optional[int]) -> None:
                       fill=ink.col["axis_text"], font=ink.font(-2))
     what = (("Last hop that answers" if at_last_hop(data.get("end")) else "Destination")
             if hop is None else f"Hop {hop}")
-    c.create_text(x0, S(10), text=f"{what} · latency (ms) and loss", anchor="w",
-                  fill=ink.col["title"], font=ink.font(-1, "semibold"))
+    c.create_text(x0, S(10), text=f"{what} · latency (ms), average and best to worst · loss",
+                  anchor="w", fill=ink.col["title"], font=ink.font(-1, "semibold"))
     for i in range(5):
         t = since + span * i / 4
         c.create_text(X(t), y_base + S(12), text=_when(t, span),
@@ -204,6 +211,38 @@ def draw_chart(c, ink, data: dict, dark: bool, hop: Optional[int]) -> None:
     def clamp(x):
         return max(x0, min(x1, x))
 
+    # The buckets with replies, in runs of neighbors: the line and the band
+    # break where a bucket had none, where nothing was recorded in between
+    # and where nothing was monitoring. A stroke across hours of nothing
+    # reads as hours of steady latency.
+    runs: List[List[tuple]] = []         # each (x, point)
+    last_t = None
+    for p in points:
+        x = clamp(X(p.t + bucket / 2))
+        if p.avg is None or (last_t is not None and (p.t - last_t > bucket * 1.5
+                                                     or across(runs[-1][-1][0], x))):
+            last_t = None
+        if p.avg is None:
+            continue
+        if last_t is None:
+            runs.append([])
+        runs[-1].append((x, p))
+        last_t = p.t
+
+    # Each bucket's best to worst reply, a band behind the line: a two
+    # second spike in an hour of 20 ms replies moves that hour's average by
+    # half a millisecond, and the line alone hid it.
+    r = max(2, S(3))
+    for run in runs:
+        low = [(x, Y(p.avg if p.rtt_min is None else p.rtt_min)) for x, p in run]
+        high = [(x, Y(p.avg if p.rtt_max is None else p.rtt_max)) for x, p in run]
+        if len(run) == 1:
+            (x, lo), (_x, hi) = low[0], high[0]
+            c.create_rectangle(x - r, hi, x + r, lo, fill=ink.col["fill"], outline="")
+        else:
+            c.create_polygon([v for xy in high + low[::-1] for v in xy], fill=ink.col["fill"],
+                             outline="")
+
     # Loss: bars up from the baseline, height = share of probes lost, as
     # wide as the bucket's own time. (Sized by the number of points, three
     # minutes of loss in that day drew as 71.)
@@ -214,32 +253,14 @@ def draw_chart(c, ink, data: dict, dark: bool, hop: Optional[int]) -> None:
             c.create_rectangle(xa, top, max(xa + 1.0, xb - 1), y_base,
                                fill=ink.col["loss"], outline="")
 
-    # Latency: a line through each bucket's average, broken where a bucket
-    # had no replies, where nothing was recorded in between and where
-    # nothing was monitoring: a stroke across hours of nothing reads as
-    # hours of steady latency.
-    def stroke(seg):
-        if len(seg) >= 4:
-            c.create_line(seg, fill=ink.col["line"], width=max(1, S(2)), joinstyle="round")
-        elif seg:                    # a bucket with no neighbor on either side
-            r = max(2, S(3))
-            c.create_oval(seg[0] - r, seg[1] - r, seg[0] + r, seg[1] + r,
-                          fill=ink.col["line"], outline="")
-
-    seg: List[float] = []
-    last_t = None
-    for p in points:
-        x = clamp(X(p.t + bucket / 2))
-        if p.avg is None or (last_t is not None and (p.t - last_t > bucket * 1.5
-                                                     or across(seg[-2], x))):
-            stroke(seg)
-            seg = []
-        if p.avg is None:
-            last_t = None
-            continue
-        seg.extend((x, Y(p.avg)))
-        last_t = p.t
-    stroke(seg)
+    # Latency: a line through each bucket's average.
+    for run in runs:
+        if len(run) > 1:
+            c.create_line([v for x, p in run for v in (x, Y(p.avg))], fill=ink.col["line"],
+                          width=max(1, S(2)), joinstyle="round")
+        else:                        # a bucket with no neighbor on either side
+            x, y = run[0][0], Y(run[0][1].avg)
+            c.create_oval(x - r, y - r, x + r, y + r, fill=ink.col["line"], outline="")
 
     # Reroutes and alerts, marked where they happened.
     for e in data["events"]:
@@ -727,7 +748,10 @@ class HistoryPage(ttk.Frame):
             half = investigate.bucket_minutes(d["since"], d["until"], SERIES_BUCKETS) * 30.0
             p = min(d["series"], key=lambda q: abs(q.t + half - t))
             route = next((r.id for r in d["routes"] if any(a <= t < b for a, b in r.spans)), None)
-            text = f"{_when(p.t, max(span, 86401))}  ·  {fmt_ms(p.avg)} ms  ·  {p.loss_pct:.0f}% loss"
+            text = f"{_when(p.t, max(span, 86401))}  ·  {fmt_ms(p.avg)} ms"
+            if p.avg is not None and p.rtt_min is not None and p.rtt_max is not None:
+                text += f" (best {fmt_ms(p.rtt_min)}, worst {fmt_ms(p.rtt_max)})"
+            text += f"  ·  {p.loss_pct:.0f}% loss"
             if route is not None:
                 text += f"  ·  route {route}"
         c.create_line(event.x, S(22), event.x, c.winfo_height() - S(24), fill=ink.col["axis_text"],

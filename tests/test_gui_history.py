@@ -124,10 +124,14 @@ def test_the_page_knows_when_nothing_was_monitoring(page, app):
     assert page.data["since"] < start < end <= page.data["until"]
     page.canvas.configure(width=900)
     app.root.update()
-    page._hover(type("E", (), {"x": app.s(52) + 2, "y": 100})())
-    (text,) = [page.canvas.itemcget(i, "text") for i in page.canvas.find_withtag("hover")
-               if page.canvas.type(i) == "text"]
-    assert text.startswith("Not monitoring")
+
+    def hover(x):
+        page._hover(type("E", (), {"x": x, "y": 100})())
+        (text,) = [page.canvas.itemcget(i, "text") for i in page.canvas.find_withtag("hover")
+                   if page.canvas.type(i) == "text"]
+        return text
+    assert hover(app.s(52) + 2).startswith("Not monitoring")
+    assert "(best 40, worst 40)" in hover(page.canvas.winfo_width() - app.s(16) - 2)
 
 
 def _record_quiet(now):
@@ -300,7 +304,7 @@ class _Canvas:
 
 
 class _Ink:
-    col = {k: k for k in ("grid", "axis_text", "title", "loss", "line", "graph_bg")}
+    col = {k: k for k in ("grid", "axis_text", "title", "loss", "line", "fill", "graph_bg")}
     s = staticmethod(int)
     font = staticmethod(lambda *_a: ("x", 9))
 
@@ -404,6 +408,50 @@ def test_an_unbroken_record_is_one_line_and_bars_side_by_side():
     assert len(bars) == 480
     assert all(0 <= b[0] - a[1] <= 2.0 for a, b in zip(bars, bars[1:])), "a pixel apart, no overlap"
     assert bars[0][0] == pytest.approx(0, abs=0.01) and bars[-1][1] <= 1440
+
+
+# --- best to worst (F9) -----------------------------------------------------------
+
+def _band(worst, at=(), steady=25.0, buckets=range(480)):
+    """A day of 3-minute buckets averaging 20 ms (best 19, ``steady`` worst),
+    with ``worst`` as the worst reply in the buckets ``at``: the band's
+    shapes as (kind, points), and the axis' top label."""
+    from pingerplot.investigate import Point
+    points = [Point(CHART_SINCE + i * 180.0, 72, 72, 20.0, 19.0, worst if i in at else steady, 1.0)
+              for i in buckets]
+    canvas = _Canvas()
+    gui_history.draw_chart(canvas, _Ink, {"since": CHART_SINCE, "until": CHART_UNTIL, "series": points,
+                                         "routes": [], "route_index": {}, "events": []}, False, None)
+    shapes = [(kind, a[0] if kind == "polygon" else a) for kind, a, kw in canvas.items
+              if kw.get("fill") == "fill"]
+    labels = [kw["text"] for kind, a, kw in canvas.items if kind == "text" and a[0] == 52 - 8]
+    return shapes, labels[-1]
+
+
+def test_a_spike_inside_a_bucket_shows_as_the_band():
+    """A two-second reply moves its bucket's 20 ms average by a millisecond:
+    the line alone hid it."""
+    shapes, top = _band(2000.0, at=(100,))
+    ((kind, poly),) = shapes
+    assert kind == "polygon"
+    ys = poly[1::2]
+    upper = ys[:480]
+    assert min(upper) == 46, "the spike runs to the top of the chart"
+    assert sum(1 for y in upper if y == 46) == 1, "in its own bucket only"
+    assert top == "60", "room for three times the average, no more: the line isn't flattened"
+
+
+def test_the_axis_makes_room_for_a_modest_worst():
+    _shapes, top = _band(45.0, at=(100,))
+    assert top == "50"
+    _shapes, top = _band(25.0)
+    assert top == "25"
+
+
+def test_the_band_breaks_with_the_line():
+    shapes, _top = _band(25.0, buckets=[*range(100), *range(200, 300), 400])
+    assert [kind for kind, _p in shapes] == ["polygon", "polygon", "rectangle"], \
+        "two runs of buckets and one alone"
 
 
 # --- refreshing (2026-12 review, B5) ------------------------------------------
