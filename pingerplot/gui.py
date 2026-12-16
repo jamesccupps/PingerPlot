@@ -191,7 +191,7 @@ class App:
         self.lookup_var.trace_add("write",
                                   lambda *_a: (self._save_soon(), self._apply_lookups(switched=True)))
         self._apply_lookups()
-        root.protocol("WM_SAVE_YOURSELF", self._save_settings)
+        root.protocol("WM_SAVE_YOURSELF", self._session_ending)
 
         if not icmp.is_available():
             # Say what to do about it. On Linux this is one sysctl away, and
@@ -1048,6 +1048,17 @@ class App:
                                  on_click=lambda: self._post(self._show_window))
             return
         self._quit()
+
+    def _session_ending(self) -> None:
+        """Windows is ending the session (or the X session manager asks):
+        the process is about to be stopped without _quit ever running. Save
+        the settings and put what the targets have measured on disk, the
+        minute in progress too. Not a close: a shutdown can be called off,
+        and the targets must still be recording then. The runs this leaves
+        open are ended by the next start (history._close_abandoned)."""
+        self._save_settings()
+        if self.recorder is not None:
+            self.recorder.save_now()
 
     def _quit(self, why: str = "quit") -> None:
         errorlog.note(f"PingerPlot {__version__}: {why}, {len(self._monitors)} target(s) open")

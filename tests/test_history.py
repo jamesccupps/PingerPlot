@@ -451,3 +451,161 @@ def test_the_reader_doesnt_trust_the_files_schema(tmp_path):
     r = Reader(tmp_path)
     assert r._conn().execute("PRAGMA trusted_schema").fetchone()[0] == 0
     r.close()
+
+
+# --- runs nothing ended: a crash, a restart, a task ended (2026-12 review, B1) ---
+
+def _crashed(rec, tmp_path):
+    """The history as a crash leaves it: what was on disk at that moment,
+    with nothing flushed, ended or closed. (A copy: the recorder itself is
+    then closed in the ordinary way, in its own folder.)"""
+    import shutil
+    assert rec.flush()
+    after = tmp_path / "after-the-crash"
+    after.mkdir()
+    for suffix in ("", "-wal"):
+        src = rec.folder / (history.DB_NAME + suffix)
+        if src.exists():
+            shutil.copy(src, after / src.name)
+    rec.close()
+    return after
+
+
+def _db(folder):
+    return sqlite3.connect(folder / history.DB_NAME, isolation_level=None)
+
+
+def test_the_next_start_ends_the_runs_a_crash_left_open(tmp_path):
+    clock = Clock()
+    first = _rec(tmp_path / "h", clock)
+    run = first.begin_run("t", "icmp", None, {})
+    first.route(run, T0, [[ROUTER], [DEST]])
+    for i in range(0, 200, 10):                  # three full minutes and a part
+        clock.t = T0 + i
+        first.probe(run, T0 + i, i, 2, DEST, 10.0, 0)
+    folder = _crashed(first, tmp_path)
+
+    clock.t = T0 + 5 * 3600                      # started again five hours later
+    second = _rec(folder, clock)
+    assert second.flush()
+    db = _db(folder)
+    ended = db.execute("SELECT ended FROM runs").fetchone()[0]
+    seg_end = db.execute("SELECT end FROM segments").fetchone()[0]
+    db.close()
+    second.close()
+    assert ended == seg_end == T0 + 190, "the run ends with its last probe, not five hours on"
+
+
+def test_without_probes_a_crashed_run_ends_with_its_last_minute(tmp_path):
+    clock = Clock()
+    first = _rec(tmp_path / "h", clock, probes=False)
+    run = first.begin_run("t", "icmp", None, {})
+    for i in range(0, 200, 10):
+        clock.t = T0 + i
+        first.probe(run, T0 + i, i, 1, ROUTER, 10.0, 0)
+    folder = _crashed(first, tmp_path)
+    clock.t = T0 + 3600
+    second = _rec(folder, clock, probes=False)
+    assert second.flush()
+    db = _db(folder)
+    ended = db.execute("SELECT ended FROM runs").fetchone()[0]
+    db.close()
+    second.close()
+    assert ended == T0 + 180, "three minutes were summarized; the fourth was cut short"
+
+
+def test_only_this_programs_open_runs_are_ended(tmp_path):
+    """The window and the headless runner share the file: one starting must
+    leave the other's runs in progress alone."""
+    head = Recorder(tmp_path, clock=Clock(), program="headless").start()
+    run = head.begin_run("t", "icmp", None, {})
+    assert head.flush()
+    gui = Recorder(tmp_path, clock=Clock(T0 + 600), program="gui").start()
+    assert gui.flush()
+    db = _db(tmp_path)
+    assert db.execute("SELECT ended FROM runs").fetchone()[0] is None
+    db.close()
+    head.end_run(run)
+    head.close()
+    gui.close()
+
+
+def test_a_second_copy_starting_doesnt_end_a_running_copys_runs(tmp_path):
+    """`pingerplot-headless --report` while the scheduled runner is going:
+    both are "headless". The newcomer takes the open run for one that died;
+    the copy that is recording it must take it back."""
+    clock = Clock()
+    live = Recorder(tmp_path, clock=clock, program="headless").start()
+    run = live.begin_run("t", "icmp", None, {})
+    live.route(run, T0, [[ROUTER], [DEST]])
+    live.probe(run, T0, 1, 2, DEST, 10.0, 0)
+    assert live.flush()
+    other = Recorder(tmp_path, clock=Clock(T0 + 30), program="headless").start()
+    assert other.flush()
+    db = _db(tmp_path)
+    assert db.execute("SELECT ended FROM runs").fetchone()[0] is not None, "taken for dead"
+    clock.t = T0 + 40
+    live.probe(run, T0 + 40, 2, 2, DEST, 10.0, 0)
+    assert live.flush()
+    assert db.execute("SELECT ended FROM runs").fetchone()[0] is None
+    assert db.execute("SELECT end FROM segments").fetchone()[0] is None, "and still on its route"
+    db.close()
+    live.close()
+    other.close()
+
+
+def test_a_failed_write_doesnt_leave_the_runs_segment_open_for_good(tmp_path, monkeypatch):
+    """After a batch failed, the writer forgot which segment each run was
+    on. The next route change then opened a second segment without closing
+    the first, and nothing ever closed it."""
+    import json as real_json
+    fail = []
+
+    class Flaky:
+        loads = staticmethod(real_json.loads)
+
+        @staticmethod
+        def dumps(obj, *a, **k):
+            if fail and isinstance(obj, dict):
+                fail.pop()
+                raise RecursionError("one bad batch")
+            return real_json.dumps(obj, *a, **k)
+    monkeypatch.setattr(history, "json", Flaky)
+    rec = _rec(tmp_path)
+    run = rec.begin_run("t", "icmp", None, {})
+    rec.route(run, T0, [[ROUTER], [DEST]])
+    assert rec.flush()
+    fail.append(1)
+    rec.begin_run("other", "icmp", None, {})         # this batch fails
+    assert rec.flush() and rec.flush()               # the second one is written
+    assert "recovered" in rec.problem
+    rec.route(run, T0 + 420, [["198.51.100.7"], [DEST]])
+    rec._clock.t = T0 + 540
+    rec.end_run(run)
+    rec.close()
+    db = _db(tmp_path)
+    ends = db.execute("SELECT start - ?, end - ? FROM segments ORDER BY start", (T0, T0)).fetchall()
+    db.close()
+    assert ends == [(0.0, 420.0), (420.0, 540.0)]
+
+
+def test_save_now_writes_the_minute_in_progress(tmp_path):
+    """What the window asks for when Windows ends the session."""
+    clock = Clock()
+    rec = _rec(tmp_path, clock)
+    run = rec.begin_run("t", "icmp", None, {})
+    rec.probe(run, T0 + 1, 1, 1, ROUTER, 5.0, 0)
+    clock.t = T0 + 2
+    assert rec.flush()
+    assert Reader(tmp_path).minutes("t", T0, T0 + 60) == [], "a minute waits for its end"
+    assert rec.save_now()
+    (row,) = Reader(tmp_path).minutes("t", T0, T0 + 60)
+    assert row["sent"] == 1
+    db = _db(tmp_path)
+    assert db.execute("SELECT ended FROM runs").fetchone()[0] is None, "saved, not closed"
+    db.close()
+    rec.probe(run, T0 + 3, 2, 1, ROUTER, 7.0, 0)     # the shutdown was called off
+    rec.end_run(run)
+    rec.close()
+    (row,) = Reader(tmp_path).minutes("t", T0, T0 + 60)
+    assert (row["sent"], row["rtt_sum"], row["jit_n"]) == (2, 12.0, 1)

@@ -190,6 +190,32 @@ def disk_bytes(folder: Optional[os.PathLike] = None) -> int:
     return total
 
 
+def _recorded_until(db: sqlite3.Connection, run: int, started: float,
+                    recent: Optional[float] = None, whole: bool = False) -> float:
+    """Where a run's record ends: its last probe where probes are kept,
+    else the end of the last minute it summarized (its start, with neither).
+    For a run nothing ended: the program crashed, or was stopped under it.
+
+    Without summaries (turned off, or the run didn't live a minute) probes
+    are all there is, and they are only indexed by time: the search is the
+    run's first three minutes, plus everything from ``recent`` on (enough
+    to tell that it is still recording), or with ``whole`` all of it."""
+    def last_probe(lo: float, hi: float = 1e18) -> Optional[float]:
+        return db.execute("SELECT max(t) FROM probes WHERE run = ? AND t >= ? AND t < ?",
+                          (run, lo, hi)).fetchone()[0]
+
+    minute = db.execute("SELECT max(minute) FROM minutes WHERE run = ?", (run,)).fetchone()[0]
+    if minute is not None:
+        # Probes are written at once, a minute's summary when it ends: the
+        # probes of the minute that was cut short follow the last summary.
+        return last_probe(minute * 60.0, (minute + 3) * 60.0) or (minute + 1) * 60.0
+    if recent is not None and recent > started:
+        t = last_probe(recent)
+        if t is not None:
+            return t
+    return last_probe(started, 1e18 if whole else started + 180.0) or started
+
+
 def open_recorder(saved: dict, program: str) -> Optional["Recorder"]:
     """The recorder the GUI or headless runner should use, from its saved
     settings' ``recording`` section, or None when recording is turned off."""
@@ -261,6 +287,18 @@ class Recorder:
             return False
         done = threading.Event()
         self._q.put(("flush", done))
+        return done.wait(timeout)
+
+    def save_now(self, timeout: float = 2.0) -> bool:
+        """Put everything measured so far on disk, the minute in progress
+        included, and wait (briefly) for it. For when Windows ends the
+        session: the process is about to be stopped without close() ever
+        running. Not a close, because a shutdown can be called off and the
+        targets must then still be recording."""
+        if self._thread is None or self._closed:
+            return False
+        done = threading.Event()
+        self._q.put(("flush", done, True))
         return done.wait(timeout)
 
     def _report(self, text: str, kind: str = "warn") -> None:
@@ -384,6 +422,7 @@ class Recorder:
                 cols = {row[1] for row in db.execute("PRAGMA table_info(addrs)")}
                 if "name" not in cols:
                     db.execute("ALTER TABLE addrs ADD COLUMN name TEXT")
+                self._close_abandoned(db)
                 return db
             except sqlite3.DatabaseError as exc:
                 try:
@@ -398,6 +437,45 @@ class Recorder:
                 self._report(f"The history database was damaged ({exc}). It was kept as "
                              f"{aside.name} and a new one started.")
         return None
+
+    def _close_abandoned(self, db: sqlite3.Connection) -> None:
+        """End the runs this program left open: it crashed, Windows restarted
+        with it in the tray, Task Scheduler ended the runner. Each ends where
+        its record does, and the route segment it was on with it. Left open
+        they read as "still on that route", for as long as the file lives.
+
+        Only this program's: the other one (the window, or the headless
+        runner) may be running, with runs of its own in progress. A second
+        copy of this same program that is running gets its runs back (see
+        ``revive`` in the write loop)."""
+        try:
+            stale = db.execute("SELECT id, started FROM runs WHERE ended IS NULL AND program = ?",
+                               (self.program,)).fetchall()
+            if not stale:
+                return
+            now = self._clock()
+            db.execute("BEGIN IMMEDIATE")
+            for run, started in stale:
+                end = _recorded_until(db, run, started, whole=not self.options["summaries"])
+                end = max(started, min(now, end))
+                # A segment before the run's last one (left open by a write
+                # that failed) ends where the next one began.
+                db.execute(
+                    "UPDATE segments SET end = coalesce("
+                    "(SELECT min(n.start) FROM segments n WHERE n.run = segments.run "
+                    "AND n.start > segments.start), max(start, ?)) WHERE run = ? AND end IS NULL",
+                    (end, run))
+                db.execute("UPDATE runs SET ended = ? WHERE id = ?", (end, run))
+            db.execute("COMMIT")
+        except sqlite3.Error as exc:
+            # Not worth losing the recording over: reading copes with a run
+            # nothing ended, and the next start tries again.
+            try:
+                db.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            logging.getLogger("pingerplot.history").warning(
+                "couldn't close the runs left open last time (%s)", exc)
 
     def _set_aside(self) -> Path:
         stamp = time.strftime("%Y%m%d-%H%M%S")
@@ -546,6 +624,30 @@ class Recorder:
                 if item[0] == "flush":
                     item[1].set()
 
+        def revive() -> None:
+            """A run of ours that the file says has ended was closed by
+            another copy of this program as it started (_close_abandoned
+            takes every open run of the program's for one that died): open
+            it again, and the segment it is on."""
+            ids = tuple(run_ids.values())
+            if not ids:
+                return
+            marks = ",".join("?" * len(ids))
+            for (run,) in db.execute(f"SELECT id FROM runs WHERE ended IS NOT NULL "
+                                     f"AND id IN ({marks})", ids).fetchall():
+                db.execute("UPDATE runs SET ended = NULL WHERE id = ?", (run,))
+                seg = open_seg.get(run)
+                if seg is not None:
+                    db.execute("UPDATE segments SET end = NULL WHERE rowid = ? AND run = ?",
+                               (seg[0], run))
+
+        def maintain_if_due() -> None:
+            nonlocal next_maint
+            now = time.monotonic()
+            if now >= next_maint:
+                next_maint = now + _MAINTAIN_EVERY_S
+                self._maintain(db)
+
         closing = False
         while not closing:
             try:
@@ -561,9 +663,20 @@ class Recorder:
                 release(batch)
                 closing = any(item[0] == "close" for item in batch)
                 continue
+            this_minute = int(self._clock() // 60)
+            if not batch and not any(k[1] < this_minute for k in minutes):
+                # Nothing to write. Don't take the write lock, which the
+                # other program may be waiting for, only to give it back.
+                maintain_if_due()
+                continue
             waiting = []
+            everything = False       # write the minute in progress too (save_now)
             try:
-                db.execute("BEGIN")
+                # IMMEDIATE: the batch reads before it writes (revive, a
+                # route's run), and a transaction that turns from reading to
+                # writing fails at once if the other program wrote in between.
+                db.execute("BEGIN IMMEDIATE")
+                revive()
                 for item in batch:
                     if item[0] == "close":
                         closing = True
@@ -582,12 +695,13 @@ class Recorder:
                         last_rtt.clear()
                     elif item[0] == "flush":
                         waiting.append(item[1])
+                        everything = everything or len(item) > 2
                     else:
                         apply(item)
                 # Minutes that have ended (by the clock, so a quiet target's
                 # last minute isn't held forever) go to disk with the batch.
                 flush_minutes(before=int(self._clock() // 60), run=None)
-                if closing:
+                if closing or everything:
                     flush_minutes()
                 db.execute("COMMIT")
                 if write_failing:
@@ -605,11 +719,21 @@ class Recorder:
                 addr_ids[""] = NO_REPLY
                 open_seg.clear()
                 try:
-                    for handle in [h for h, rid in run_ids.items() if not db.execute(
-                            "SELECT 1 FROM runs WHERE id=?", (rid,)).fetchone()]:
-                        del run_ids[handle]
+                    for handle, rid in list(run_ids.items()):
+                        if not db.execute("SELECT 1 FROM runs WHERE id=?", (rid,)).fetchone():
+                            del run_ids[handle]
+                            continue
+                        # The segment each run is on, as the file has it.
+                        # Forgotten here, the run's next route change opened
+                        # a second segment and never closed this one.
+                        seg = db.execute("SELECT rowid, route FROM segments WHERE run=? "
+                                         "AND end IS NULL ORDER BY start DESC LIMIT 1",
+                                         (rid,)).fetchone()
+                        if seg is not None:
+                            open_seg[rid] = (seg[0], seg[1])
                 except sqlite3.Error:
                     run_ids.clear()
+                    open_seg.clear()
                 if type(exc) is sqlite3.DatabaseError:
                     # The file itself is damaged ("malformed", "not a
                     # database"): every batch would fail from now on. Keep it
@@ -634,10 +758,7 @@ class Recorder:
                                  f"the meantime isn't recorded. Retrying.")
             for done in waiting:
                 done.set()
-            now = time.monotonic()
-            if now >= next_maint:
-                next_maint = now + _MAINTAIN_EVERY_S
-                self._maintain(db)
+            maintain_if_due()
         if db is not None:
             try:
                 db.close()
@@ -797,12 +918,26 @@ class Reader:
 
     def segments(self, target: str, since: float = 0.0,
                  until: float = 1e18) -> List[sqlite3.Row]:
-        """When the target was on which route: start, end (None = still on
-        it, or the program stopped without closing it), route id."""
+        """When the target was on which route: start, end, route id.
+
+        ``end`` None is a segment nothing closed: the run is still on it, or
+        the program stopped without saying so. Such a row also carries what
+        investigate.segment_end needs to tell the two apart: the run's own
+        start, end and options, and where the run's next segment began."""
         return self._rows(
-            "SELECT s.start, s.end, s.route, r.target_ip AS dest FROM segments s "
-            "JOIN runs r ON r.id = s.run WHERE r.target = ? AND s.start <= ? "
-            "AND coalesce(s.end, 1e18) >= ? ORDER BY s.start", (target, until, since))
+            "SELECT s.start, s.end, s.route, r.target_ip AS dest, s.run, "
+            "r.started AS run_started, r.ended AS run_ended, "
+            "CASE WHEN s.end IS NULL THEN r.options END AS options, "
+            "CASE WHEN s.end IS NULL THEN (SELECT min(n.start) FROM segments n "
+            "WHERE n.run = s.run AND n.start > s.start) END AS next_start "
+            "FROM segments s JOIN runs r ON r.id = s.run WHERE r.target = ? AND s.start <= ? "
+            "AND coalesce(s.end, r.ended, 1e18) >= ? ORDER BY s.start", (target, until, since))
+
+    def recorded_until(self, run: int, started: float, recent: float) -> float:
+        """Where the record of a run that never ended stops (``recent``: how
+        far back to look for probes when it has no summaries)."""
+        db = self._conn()
+        return started if db is None else _recorded_until(db, run, started, recent=recent)
 
     def names(self, addrs: Iterable[str]) -> Dict[str, str]:
         """The DNS names recorded for these routers (those that have one)."""

@@ -103,3 +103,19 @@ def test_clear_history_asks_first(app, monkeypatch):
     app.clear_history()                      # "Yes"
     rec.flush()
     assert Reader(history.default_dir()).events() == []
+
+
+def test_windows_ending_the_session_saves_what_was_measured(app, tmp_path):
+    """A restart with the app in the tray stops the process without the
+    quit path ever running: the minute in progress went with it."""
+    now = time.time()
+    rec = app.recorder
+    run = rec.begin_run("example.com", "icmp", None, {})
+    rec.probe(run, now, 1, 1, "198.51.100.1", 5.0, 0)
+    rec.flush()
+    assert Reader(history.default_dir()).minutes("example.com", now - 60, now + 60) == []
+    app.root.tk.eval(app.root.protocol("WM_SAVE_YOURSELF"))     # what Tk runs when it happens
+    (row,) = Reader(history.default_dir()).minutes("example.com", now - 60, now + 60)
+    assert row["sent"] == 1
+    assert "targets" in _settings_file(tmp_path), "and the settings, as before"
+    rec.end_run(run)

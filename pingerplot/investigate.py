@@ -162,6 +162,38 @@ def named_routers(reader: Reader, since: float, until: float) -> List[tuple]:
         "AND a.name != '' GROUP BY m.addr", (lo, int(until // 60)))]
 
 
+LIVE_S = 150.0      # nothing recorded for this long: the run isn't recording now
+
+
+def _live_grace(options: Optional[str]) -> float:
+    """How long a run may have recorded nothing and still be running: a
+    minute's summary is written when the minute ends, and a target probed
+    every five minutes only has one every five."""
+    try:
+        interval = float(json.loads(options or "{}").get("interval", 0.0))
+    except (TypeError, ValueError, AttributeError):
+        interval = 0.0
+    return max(LIVE_S, 2 * interval + 60.0) if math.isfinite(interval) else LIVE_S
+
+
+def segment_end(reader: Reader, seg, now: float) -> float:
+    """When a route segment ended. One the recorder closed says so. One it
+    never closed ended with whatever came next: the run's next segment, the
+    run's end or, for a run that has no end either (the program crashed, or
+    Windows restarted under it), the end of what it recorded. Only a run
+    that is still recording is on its route until now: read as that, every
+    open segment was, and a route last used a week ago took the credit for
+    whatever the destination has done since."""
+    if seg["end"] is not None:
+        return seg["end"]
+    ends = [t for t in (seg["next_start"], seg["run_ended"]) if t is not None]
+    if ends:
+        return max(seg["start"], min(ends))
+    grace = _live_grace(seg["options"])
+    recorded = reader.recorded_until(seg["run"], seg["run_started"], now - grace)
+    return now if now - recorded <= grace else max(seg["start"], recorded)
+
+
 def routes(reader: Reader, target: str, since: float, until: float,
            now: Optional[float] = None) -> List[RouteRow]:
     """Each route the target was on within the range: how long, what share,
@@ -172,7 +204,7 @@ def routes(reader: Reader, target: str, since: float, until: float,
     rows: Dict[int, RouteRow] = {}
     for seg in reader.segments(target, since, until):
         start = max(since, seg["start"])
-        end = min(until, seg["end"] if seg["end"] is not None else now)
+        end = min(until, segment_end(reader, seg, now))
         if end <= start or seg["route"] not in stored:
             continue
         r = stored[seg["route"]]

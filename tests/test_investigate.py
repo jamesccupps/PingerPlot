@@ -123,3 +123,128 @@ def test_named_routers_come_from_every_target_in_the_last_hour_of_the_range(tmp_
     finally:
         r.close()
     assert got == [("ae1.cr1.bos1.example.net", 4.0), ("ae2.cr1.nyc1.example.net", 9.0)]
+
+
+# --- route segments nothing closed (2026-12 review, B1) ------------------------
+
+HOUR = 3600.0
+
+
+def _crashed(rec, tmp_path):
+    """The history as a crash leaves it: what was on disk at that moment,
+    with nothing flushed, ended or closed (a copy; the recorder itself is
+    then closed in the ordinary way, in its own folder)."""
+    import shutil
+    assert rec.flush()
+    after = tmp_path / "after-the-crash"
+    after.mkdir()
+    for suffix in ("", "-wal"):
+        src = rec.folder / ("history.sqlite3" + suffix)
+        if src.exists():
+            shutil.copy(src, after / src.name)
+    rec.close()
+    return after
+
+
+def _an_hour(rec, clock, run, start, router, rtt, lose_every=0, step=10):
+    rec.route(run, start, [[R1a], [router], [DEST]])
+    for i in range(0, int(HOUR), step):
+        clock.t = start + i
+        lost = lose_every and (i // step) % lose_every == 0
+        rec.probe(run, clock.t, i, 3, None if lost else DEST, None if lost else rtt,
+                  11010 if lost else 0)
+    clock.t = start + HOUR + 1
+    assert rec.flush()
+
+
+def test_a_route_whose_run_never_ended_isnt_in_use_until_now(tmp_path):
+    """The program was killed on route 1 (Task Scheduler ended it, Windows
+    restarted) and came back on route 2. Route 1's open segment used to read
+    as "until now": half of every later range, with route 2's numbers."""
+    now = T0 + 6 * HOUR
+    clock = Clock()
+    first = Recorder(tmp_path / "h", clock=clock, program="headless").start()
+    _an_hour(first, clock, first.begin_run("t", "icmp", None, {}), T0, R2, 10.0)
+    folder = _crashed(first, tmp_path)
+    # The window, so that nothing ends the runner's run: reading must cope.
+    second = Recorder(folder, clock=clock, program="gui").start()
+    run = second.begin_run("t", "icmp", None, {})
+    _an_hour(second, clock, run, now - HOUR, R3, 200.0, lose_every=5)
+    reader = Reader(folder)
+    try:
+        (row,) = investigate.routes(reader, "t", now - 4 * HOUR, now, now=now)
+        assert row.hops[1] == [R3] and row.share == 1.0
+        assert row.seconds == pytest.approx(HOUR)
+        assert row.dest_avg == 200.0 and row.dest_loss_pct == pytest.approx(20.0)
+        old, new = investigate.routes(reader, "t", T0, now, now=now)
+        assert old.hops[1] == [R2] and old.seconds == pytest.approx(HOUR - 10), "ends with its record"
+        assert old.dest_avg == 10.0 and old.dest_loss_pct == 0.0
+        assert new.spans[0][1] == now, "the run that is recording is on its route until now"
+    finally:
+        reader.close()
+        second.end_run(run)
+        second.close()
+
+
+def test_an_ended_runs_open_segment_ends_with_the_run(tmp_path):
+    clock = Clock()
+    rec = Recorder(tmp_path, clock=clock).start()
+    run = rec.begin_run("t", "icmp", None, {})
+    _an_hour(rec, clock, run, T0, R2, 10.0)
+    rec.end_run(run)
+    rec.close()
+    import sqlite3
+    db = sqlite3.connect(tmp_path / "history.sqlite3", isolation_level=None)
+    db.execute("UPDATE segments SET end = NULL")          # as files written before the fix have them
+    db.close()
+    reader = Reader(tmp_path)
+    try:
+        (row,) = investigate.routes(reader, "t", T0, T0 + 9 * HOUR, now=T0 + 9 * HOUR)
+        assert row.spans == [(T0, T0 + HOUR + 1)]
+    finally:
+        reader.close()
+
+
+def test_an_open_segment_ends_where_the_runs_next_one_begins(tmp_path):
+    clock = Clock()
+    rec = Recorder(tmp_path, clock=clock).start()
+    run = rec.begin_run("t", "icmp", None, {})
+    _an_hour(rec, clock, run, T0, R2, 10.0)
+    _an_hour(rec, clock, run, T0 + HOUR, R3, 40.0)
+    rec.end_run(run)
+    rec.close()
+    import sqlite3
+    db = sqlite3.connect(tmp_path / "history.sqlite3", isolation_level=None)
+    db.execute("UPDATE segments SET end = NULL WHERE start = ?", (T0,))
+    db.close()
+    reader = Reader(tmp_path)
+    try:
+        first, second = investigate.routes(reader, "t", T0, T0 + 9 * HOUR, now=T0 + 9 * HOUR)
+        assert first.spans == [(T0, T0 + HOUR)] and first.dest_avg == 10.0
+        assert second.dest_avg == 40.0
+    finally:
+        reader.close()
+
+
+def test_a_slow_target_still_counts_as_recording(tmp_path):
+    """Probed every five minutes, a run summarizes one minute in five."""
+    clock = Clock()
+    rec = Recorder(tmp_path, clock=clock).start()
+    run = rec.begin_run("t", "icmp", None, {"interval": 300.0})
+    rec.route(run, T0, [[R1a], [DEST]])
+    for i in range(0, 1800, 300):
+        clock.t = T0 + i
+        rec.probe(run, clock.t, i, 2, DEST, 10.0, 0)
+    clock.t = now = T0 + 1500 + 290                      # the next probe is 10 s away
+    assert rec.flush()
+    reader = Reader(tmp_path)
+    try:
+        (row,) = investigate.routes(reader, "t", T0, now, now=now)
+        assert row.spans == [(T0, now)]
+        # Hours later with nothing more recorded, it isn't.
+        (row,) = investigate.routes(reader, "t", T0, now + 5 * HOUR, now=now + 5 * HOUR)
+        assert row.spans[0][1] < now
+    finally:
+        reader.close()
+        rec.end_run(run)
+        rec.close()
