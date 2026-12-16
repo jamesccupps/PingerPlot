@@ -101,6 +101,12 @@ DNS_RECHECK_S = 300.0
 # minutes for names like outlook.office365.com and github.com, so the live
 # window never covered more than a few minutes.
 DNS_FOLLOW_AFTER_S = 3600.0
+# With auto_retry on, a target that can't be started (its name doesn't
+# resolve, there's no route, nothing answers) is tried again after this long,
+# doubling to the ceiling while it keeps failing: the headless runner's
+# figures, for the same reason (see headless.supervise).
+RETRY_DELAY_S = 30.0
+RETRY_DELAY_MAX_S = 300.0
 
 
 # start() keyword -> the attribute it lands in. One table, so saving a target's
@@ -279,6 +285,15 @@ class Monitor:
         self.log_path = ""
         self.timeout_note = ""   # set when start() raises a too-short timeout
         self.needs_admin = False  # stopped because full TCP/UDP needs Administrator
+        # Try again by itself when a start fails for a reason that can pass
+        # (signed in before the network was up, a VPN not connected yet). The
+        # window turns this on; the headless runner restarts its targets
+        # itself. While it waits, `retrying` holds the reason.
+        self.auto_retry = False
+        self.retrying = ""
+        self._can_retry = False
+        self._start_failure = ""
+        self._noted = False
         self.interval_note = ""  # set when the interval is shorter than a round can be
         self.log_note = ""       # set when the probe log could not be opened
         self._log_fh = None
@@ -453,6 +468,7 @@ class Monitor:
             self.reached_target = False
             self.target_ip = None
             self.paused = False
+            self.retrying = ""
         self._open_log()
         self._ensure_pools()
         self.running = True
@@ -865,102 +881,28 @@ class Monitor:
     def _run(self, gen: int) -> None:
         try:
             self._begin_recording(gen)
-            self._set_status(f"Resolving {self.target_input}...", gen)
-            try:
-                ip = socket.gethostbyname(self.target_input)
-            except OSError as exc:
-                why = f"Cannot resolve '{self.target_input}': {exc.strerror or exc}"
-                # An event as well as the status: a name that stopped
-                # resolving at 3 a.m. belongs in the history.
-                self._log_event("warn", why)
-                self._set_status(why, gen)
-                if gen == self._generation:
-                    self.running = False
-                return
-            # Resolution is the one step stop()'s join cannot bound: with DNS
-            # down it can outlast the join, and a new start() may have begun
-            # in the meantime. Its answer is not this run's to record.
-            with self._lock:
-                if gen != self._generation:
-                    return
-                self.target_ip = ip
-            if self.recorder is not None:
-                self.recorder.set_target_ip(self._rec_runs.get(gen), ip)
-
-            if self.timeout_note:
-                # Timestamped in the Events tab rather than appended to the
-                # status line, which would repeat it on every round.
-                self._log_event("info", self.timeout_note)
-            if self.interval_note:
-                self._log_event("info", self.interval_note)
-            if self.log_note:
-                self._log_event("warn", self.log_note)
-
-            # An explicit source pins the outgoing interface -- the point of
-            # the setting on a multi-homed box, where the route table would
-            # otherwise decide for you and you could not ask "what does this
-            # path look like from the other VLAN".
-            if self.source_ip:
-                # Checked here, in every mode, because each mode otherwise
-                # failed with the wrong explanation: ICMP traced nothing and
-                # blamed the target, TCP/UDP's capture bind failed and blamed
-                # a lack of Administrator.
-                problem = tcpudp.source_problem(self.source_ip)
-                if problem:
-                    self._set_status(
-                        f"Source IP {self.source_ip} is not an address on this machine "
-                        f"({problem}). Fix the source address in its settings, or leave it blank.", gen)
+            self._noted = False
+            self._start_failure = ""
+            delay = RETRY_DELAY_S
+            while True:
+                route_len = self._start_up(gen)
+                if route_len:
+                    break
+                if not (self.auto_retry and self._can_retry and self._alive(gen)):
                     if gen == self._generation:
                         self.running = False
                     return
-            try:
-                self._local_ip = self.source_ip or tcpudp.local_ip_for(self.target_ip)
-            except OSError as exc:
-                # No route: cable out, Wi-Fi down, or signed in before the
-                # network was up. Said as such, because every mode otherwise
-                # blamed something else (see the source check above). The
-                # headless runner restarts a stopped target by itself.
-                why = (f"No route to {self.target_ip} from this computer "
-                       f"({exc.strerror or exc}). Check the network connection.")
-                self._log_event("warn", why)
-                self._set_status(why, gen)
-                if gen == self._generation:
-                    self.running = False
-                return
-            needs_capture = self.packet_type != "icmp" and not (
-                self.final_hop_only and self.packet_type == "tcp"
-            )
-            if needs_capture and not tcpudp.capture_supported(self._local_ip):
-                kind = self.packet_type.upper()
-                # The option names are the Settings page's. Elevation is the
-                # fix only where the capture exists: SIO_RCVALL is Windows'.
-                if sys.platform == "win32":
-                    self.needs_admin = True     # the window offers to restart elevated
-                    why = (f"Full {kind} traceroute needs Administrator (raw capture). Run "
-                           "PingerPlot as administrator, switch")
-                else:
-                    why = (f"Full {kind} traceroute is Windows-only for now: the raw capture it "
-                           "uses doesn't exist here. Switch")
-                self._set_status(why + " to ICMP, or use TCP with Destination only.", gen)
-                if gen == self._generation:
-                    self.running = False
-                return
-
-            if self.final_hop_only:
-                with self._lock:
-                    self._ensure_hop(1)
-                    self.route_len = 1
-                route_len = 1
-            else:
-                self._set_status(f"Tracing route to {self.target_input} [{self.target_ip}]...", gen)
-                route_len = self._trace(gen)
+                self.retrying = self.status
+                wait = f"{delay:.0f} s" if delay < 120 else f"{delay / 60:.0f} min"
+                self._set_status(f"{self.retrying.rstrip('.')}. Trying again in {wait}.", gen)
+                self._notify()
+                self._interruptible_sleep(delay, gen)
                 if not self._alive(gen):
                     return
-                if route_len == 0:
-                    self._set_status(f"No reply from {self.target_input} - target may block ICMP or be down.", gen)
-                    if gen == self._generation:
-                        self.running = False
-                    return
+                delay = min(delay * 2, RETRY_DELAY_MAX_S)
+            if self.retrying:
+                self.retrying = ""
+                self._log_event("info", f"{self.target_input} could be started: monitoring")
 
             while self._alive(gen):
                 t0 = time.perf_counter()
@@ -988,8 +930,111 @@ class Monitor:
         finally:
             if gen == self._generation:   # don't clobber a newer run's flag
                 self.running = False
+                self.retrying = ""
             self._end_recording(gen)
             self._notify()
+
+    def _start_up(self, gen: int) -> int:
+        """Everything before the first round: the name, the source address,
+        the capture, the first trace. Returns the route's length, or 0 when
+        monitoring can't begin: the status then says why, and ``_can_retry``
+        whether waiting could change that."""
+        self._can_retry = True
+        self._set_status(f"Resolving {self.target_input}...", gen)
+        try:
+            ip = socket.gethostbyname(self.target_input)
+        except OSError as exc:
+            why = f"Cannot resolve '{self.target_input}': {exc.strerror or exc}"
+            # An event as well as the status: a name that stopped
+            # resolving at 3 a.m. belongs in the history.
+            return self._cant_start(why, gen)
+        # Resolution is the one step stop()'s join cannot bound: with DNS
+        # down it can outlast the join, and a new start() may have begun
+        # in the meantime. Its answer is not this run's to record.
+        with self._lock:
+            if gen != self._generation:
+                return 0
+            self.target_ip = ip
+        if self.recorder is not None:
+            self.recorder.set_target_ip(self._rec_runs.get(gen), ip)
+
+        if not self._noted:             # once a run, however many tries it takes to start
+            self._noted = True
+            if self.timeout_note:
+                # Timestamped in the Events tab rather than appended to the
+                # status line, which would repeat it on every round.
+                self._log_event("info", self.timeout_note)
+            if self.interval_note:
+                self._log_event("info", self.interval_note)
+            if self.log_note:
+                self._log_event("warn", self.log_note)
+
+        # An explicit source pins the outgoing interface -- the point of
+        # the setting on a multi-homed box, where the route table would
+        # otherwise decide for you and you could not ask "what does this
+        # path look like from the other VLAN".
+        if self.source_ip:
+            # Checked here, in every mode, because each mode otherwise
+            # failed with the wrong explanation: ICMP traced nothing and
+            # blamed the target, TCP/UDP's capture bind failed and blamed
+            # a lack of Administrator.
+            problem = tcpudp.source_problem(self.source_ip)
+            if problem:
+                # Worth trying again: the address may be a VPN's or a dock's.
+                return self._cant_start(
+                    f"Source IP {self.source_ip} is not an address on this machine "
+                    f"({problem}). Fix the source address in its settings, or leave it blank.",
+                    gen, event=False)
+        try:
+            self._local_ip = self.source_ip or tcpudp.local_ip_for(self.target_ip)
+        except OSError as exc:
+            # No route: cable out, Wi-Fi down, or signed in before the
+            # network was up. Said as such, because every mode otherwise
+            # blamed something else (see the source check above).
+            return self._cant_start(f"No route to {self.target_ip} from this computer "
+                                    f"({exc.strerror or exc}). Check the network connection.", gen)
+        needs_capture = self.packet_type != "icmp" and not (
+            self.final_hop_only and self.packet_type == "tcp"
+        )
+        if needs_capture and not tcpudp.capture_supported(self._local_ip):
+            kind = self.packet_type.upper()
+            # The option names are the Settings page's. Elevation is the
+            # fix only where the capture exists: SIO_RCVALL is Windows'.
+            if sys.platform == "win32":
+                self.needs_admin = True     # the window offers to restart elevated
+                why = (f"Full {kind} traceroute needs Administrator (raw capture). Run "
+                       "PingerPlot as administrator, switch")
+            else:
+                why = (f"Full {kind} traceroute is Windows-only for now: the raw capture it "
+                       "uses doesn't exist here. Switch")
+            self._can_retry = False         # waiting won't grant Administrator
+            self._set_status(why + " to ICMP, or use TCP with Destination only.", gen)
+            return 0
+
+        if self.final_hop_only:
+            with self._lock:
+                self._ensure_hop(1)
+                self.route_len = 1
+            route_len = 1
+        else:
+            self._set_status(f"Tracing route to {self.target_input} [{self.target_ip}]...", gen)
+            route_len = self._trace(gen)
+            if not self._alive(gen):
+                return 0
+            if route_len == 0:
+                return self._cant_start(
+                    f"No reply from {self.target_input} - target may block ICMP or be down.",
+                    gen, event=False)
+        return route_len
+
+    def _cant_start(self, why: str, gen: int, event: bool = True) -> int:
+        """A start that failed for a reason that can pass. The event is
+        logged once for a reason, not once a try."""
+        if event and why != self._start_failure:
+            self._log_event("warn", why)
+        self._start_failure = why
+        self._set_status(why, gen)
+        return 0
 
     # --- history -------------------------------------------------------------
     def _begin_recording(self, gen: int) -> None:
