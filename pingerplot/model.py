@@ -73,7 +73,9 @@ class Hop:
         # (locating.py), or one quick router vouches for a slow one.
         self.best_by_addr: Dict[str, float] = {}
 
-    def record(self, rtt: Optional[float], address: Optional[str], status: int) -> None:
+    def record(self, rtt: Optional[float], address: Optional[str], status: int,
+               t: Optional[float] = None) -> None:
+        """``t`` is when the probe was sent (now, when not given)."""
         self.last_status = status
         # ``address`` is this hop's own responder, or None: the engine leaves
         # out a router that only reported the destination unreachable.
@@ -91,7 +93,7 @@ class Hop:
                 if known is None and len(self.best_by_addr) >= MAX_ROUTERS_PER_HOP:
                     del self.best_by_addr[next(iter(self.best_by_addr))]
                 self.best_by_addr[address] = rtt
-        self.samples.append(Sample(time.time(), rtt))
+        self.samples.append(Sample(time.time() if t is None else t, rtt))
         self.since_change += 1
 
     # --- derived statistics, all computed over the current window ----------

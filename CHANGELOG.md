@@ -56,6 +56,10 @@ outages, which the tests never had, and these are what it found.
   was "no name" for good; targets sharing their first hops each looked them
   up separately. Names are now remembered for a day across all targets, and a
   failed lookup is asked again after ten minutes.
+- **Probe times were up to a reply timeout late.** Every hop of a round was
+  stamped when the round's results were all in, not when it was sent: 1
+  second late in ICMP whenever a hop is silent, 3 in TCP, in the samples, the
+  probe CSV and the history. They carry the send time now.
 - **A dead destination looked healthy in the window.** A target that never
   answers got a green card and "Destination: 0% loss", both taken from the
   last router that did answer. It now has a gray ring, "No reply from the

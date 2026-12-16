@@ -796,11 +796,11 @@ class Monitor:
             except OSError:
                 pass
 
-    def _log_probe(self, ttl: int, r: icmp.PingResult) -> None:
+    def _log_probe(self, ttl: int, r: icmp.PingResult, sent: Optional[float] = None) -> None:
         fh = self._log_fh
         if fh is None:
             return
-        now = time.time()
+        now = time.time() if sent is None else sent
         iso = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(now))
         # Microsecond precision, trailing zeros dropped: the POSIX and TCP/UDP
         # timings are sub-millisecond (".0f" logged a 0.17 ms LAN hop as 0),
@@ -1260,10 +1260,18 @@ class Monitor:
             self._hops.append(Hop(len(self._hops) + 1))
         return self._hops[ttl - 1]
 
-    def _apply_probe(self, ttl: int, r: icmp.PingResult, gen: int) -> None:
+    def _apply_probe(self, ttl: int, r: icmp.PingResult, gen: int,
+                     sent: Optional[float] = None) -> None:
         """Record one probe result and react to any route change at this hop.
         A result carrying a superseded generation is dropped, so a slow worker
-        from a previous start() cannot corrupt the freshly-reset new run."""
+        from a previous start() cannot corrupt the freshly-reset new run.
+
+        ``sent`` is when the probe went out. A round's results are applied
+        together once the slowest is in, so stamping them then put every
+        sample, CSV row and history row up to one reply timeout late (1 s in
+        ICMP whenever a hop is silent, 3 s in TCP), to the millisecond."""
+        if sent is None:
+            sent = time.time()
         with self._lock:
             if gen != self._generation:
                 return
@@ -1272,14 +1280,14 @@ class Monitor:
             # the destination (which may have refused a TCP connection: no
             # round trip, but it answered). Not a router reporting the
             # destination unreachable, which isn't this hop's router.
-            hop.record(r.rtt_ms, r.address if (r.responded or r.reached) else None, r.status)
+            hop.record(r.rtt_ms, r.address if (r.responded or r.reached) else None, r.status, sent)
             if r.reached:
                 hop.answered = True
             self.data_version += 1
             handle = self._rec_runs.get(gen)
         if self.recorder is not None:
-            self.recorder.probe(handle, time.time(), self._round, ttl, r.address, r.rtt_ms, r.status)
-        self._log_probe(ttl, r)
+            self.recorder.probe(handle, sent, self._round, ttl, r.address, r.rtt_ms, r.status)
+        self._log_probe(ttl, r, sent)
         if r.reached:
             self.reached_target = True
         if r.responded:
@@ -1295,8 +1303,9 @@ class Monitor:
         for ttl in range(1, self.max_hops + 1):
             if not self._alive(gen):
                 break
+            sent = time.time()
             r = self._do_probe(ttl)
-            self._apply_probe(ttl, r, gen)
+            self._apply_probe(ttl, r, gen, sent)
             if r.responded:
                 deepest = ttl
             self._set_status(f"Tracing route... hop {ttl}: {(r.responded and r.address) or '*'}", gen)
@@ -1396,9 +1405,10 @@ class Monitor:
         """One monitoring round across all hops. Returns the (possibly adjusted)
         route length so the caller tracks grow/shrink continuously."""
         self._round += 1
+        sent = time.time()
         if self.final_hop_only:
             r = self._do_probe(1, ip_ttl=FINAL_HOP_TTL)
-            self._apply_probe(1, r, gen)
+            self._apply_probe(1, r, gen, sent)
             self._note_port(r)
             return 1
 
@@ -1410,7 +1420,7 @@ class Monitor:
             r = results.get(ttl)
             if r is None:
                 r = icmp.PingResult(icmp.IP_REQ_TIMED_OUT, None, None, False)
-            self._apply_probe(ttl, r, gen)
+            self._apply_probe(ttl, r, gen, sent)
             if r.reached and min_reached is None:
                 min_reached = ttl
 
@@ -1541,6 +1551,7 @@ class Monitor:
         lo = route_len + 1 if behind_a_router else route_len
         if route_len >= self.max_hops:
             return None
+        sent = time.time()
         results = self._gather_range(lo, self.max_hops, gen)
         reached = [ttl for ttl, r in results.items() if r.reached]
         if not reached or min(reached) <= route_len:
@@ -1555,7 +1566,7 @@ class Monitor:
                 return None
         self._grow_votes = 0
         new_len = min(reached)
-        if not self._extend(route_len, new_len, results, gen):
+        if not self._extend(route_len, new_len, results, gen, sent):
             return None
         self._log_event("route", f"Route lengthened {route_len} -> {new_len} hops (destination now farther)")
         return new_len
@@ -1565,6 +1576,7 @@ class Monitor:
         never answered. Returns the route's length if it does now."""
         if route_len >= self.max_hops:
             return None
+        sent = time.time()
         results = self._gather_range(route_len + 1, self.max_hops, gen)
         reached = [ttl for ttl, r in results.items() if r.reached]
         if not reached:
@@ -1576,19 +1588,21 @@ class Monitor:
             results.update(self._gather_range(route_len + 1, min(reached) - 1, gen))
             reached = [ttl for ttl, r in results.items() if r.reached]
         new_len = min(reached)
-        if not self._extend(route_len, new_len, results, gen):
+        if not self._extend(route_len, new_len, results, gen, sent):
             return None
         self._log_event("info", f"{self.target_input} is answering now, at hop {new_len}")
         return new_len
 
-    def _extend(self, route_len: int, new_len: int, results: Dict[int, icmp.PingResult], gen: int) -> bool:
+    def _extend(self, route_len: int, new_len: int, results: Dict[int, icmp.PingResult], gen: int,
+                sent: float) -> bool:
         """Record a search's replies for the hops it added, and take the new
         length. False if the run was superseded meanwhile."""
         for ttl in range(route_len + 1, new_len + 1):
             r = results.get(ttl)
             if r is None:
+                sent = time.time()
                 r = self._do_probe(ttl)
-            self._apply_probe(ttl, r, gen)
+            self._apply_probe(ttl, r, gen, sent)
         with self._lock:
             if gen != self._generation:
                 return False
