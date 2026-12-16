@@ -133,38 +133,53 @@ CI starts the app on Ubuntu on every push: the window's self-test, a probe of lo
 ## Use
 
 1. Type a host name or IP address in the box at the top left (your gateway, `8.8.8.8`, a server you care about)
-   and press **Add**. Add as many as you like; each gets a card.
+   and press **Add**. Add as many as you like; each gets a card. A pasted web address or `example.net:443` is
+   cut down to the host, in lower case. Text that can't be a host, and an IPv6 address (PingerPlot probes over
+   IPv4 only), are refused in red under the box, with the reason. A name already in the list selects its card.
 2. Click a card to see that target: its status and MOS, then four views.
    - **Hops**: the table (address, hostname, location, network, loss, sent, last, average, best, worst, jitter),
-     rows amber or red on loss or high latency, over a latency graph. Click a row to graph that hop; until you do,
-     it follows the destination. Right-click a hop for **Details…**: where it is by its name and by the IP
-     database (each says which), whose network it's on, and every router seen at that hop in the last day.
-   - **Timeline**: every hop stacked on one time axis.
+     rows amber or red on loss or high latency, over a latency graph whose axis gives the clock time at each end.
+     Click a row to graph that hop; until you do, it follows the destination. Right-click a hop (or select it and
+     press Return) for **Details…**: where it is by its name and by the IP database (each says which), whose
+     network it's on, and every router seen at that hop in the last day.
+   - **Timeline**: every hop stacked on one time axis, each with its newest value beside it. The caption gives
+     the times it covers ("11:35 to 12:00 (25 min)").
    - **Map**: the path on a map, zoomed to fit, each router placed by its name when that names a city and by
-     the IP database otherwise (see [privacy](#updates-and-privacy)), unless its round trip shows the database
-     is wrong: a reply can't come from farther away than light in fiber travels in the time, so 1.1.1.1
-     answering in 3 ms isn't in Brisbane. A router answering as fast as the one beside it, placed by its name,
-     but put hundreds of kilometers from it is doubted too. Such a router is left off, and Details says why. The target's other
-     routes from the last day are dashed underneath. Below it, **where the trouble is**: each place on the path, the delay it adds
-     and the loss that starts there and carries to the destination (loss that stops at a router is that router
-     ignoring pings, and isn't counted), with a one-line verdict. When other targets' loss starts at the same
-     router, the verdict says so: the trouble is that router or something before it, often your own side.
-   - **Events**: route changes, alerts raised and cleared, warnings.
+     the IP database otherwise (see [privacy](#updates-and-privacy)), unless its round trip shows the place is
+     wrong: a reply can't come from farther away than light in fiber travels in the time, so 1.1.1.1 answering
+     in 3 ms isn't in Brisbane, and a router named `sto1.dc.example.net` answering in 1 ms, on a path that goes
+     on through Boston, isn't in Stockholm. A router answering as fast as the one beside it, placed by its name,
+     but put hundreds of kilometers from it by the database is doubted too. A place ruled out is left off, and
+     Details says why; when it was the name's, the database's answer is used if it passes. The target's other
+     routes from the last day are dashed underneath. Below it, **where the trouble is**: each place on the path, the
+     delay it adds and the loss that starts there and carries to the destination (loss that stops at a router is
+     that router ignoring pings, and isn't counted), with a one-line verdict. A router with no place (your own,
+     often your ISP's first hop) is a row of its own, under its name or address. How the verdict decides is under
+     [Reading the results](#reading-the-results).
+   - **Events**: route changes, alerts raised and cleared, warnings. Click one to read it in full under the list,
+     with its date. Ctrl+C, or **Copy** in its right-click menu, copies the selected events, a line each: date and
+     time, type and text, separated by tabs. An event from another day shows its day in the Time column.
 3. **Pause**, **Stop** and **Edit settings** are at the top right. Editing a target's settings restarts it with
    them.
 
-- **⋯** on a card, or a right-click, has *Edit settings…*, *Pause*/*Resume*, *Stop*/*Start* and *Remove*.
+- **⋯** on a card, or a right-click, has *Edit settings…*, *Show history*, *Pause*/*Resume*, *Stop*/*Start* and
+  *Remove…*, which asks first: the target's own settings are forgotten, and what it recorded stays in History.
   Right-click a hop for its details, or to copy its address, hostname or row. Ctrl+N goes back to the box.
+- **Stop all**, above the target list, stops every target. **Start all** then starts exactly those again, each
+  with its own settings and the paused ones paused, and leaves stopped the ones that already were; with nothing of
+  Stop all's to put back, it starts every stopped target. Each shows only while there's something for it to do.
 - **From the keyboard**: Tab moves through everything, with the focus outlined; Return or Space chooses a tab, and
   Left and Right move between tabs. In the target list, Up and Down change the target and the Menu key (or
-  Shift+F10) opens its menu. Ctrl+1 to Ctrl+4 open Hops, Timeline, Map and Events, and Ctrl+, opens Settings.
+  Shift+F10) opens its menu. In the hop table, Return, the Menu key or Shift+F10 opens the selected hop's menu;
+  in Events, Ctrl+C copies the selected events and the Menu key or Shift+F10 opens the Copy menu. Ctrl+1 to
+  Ctrl+4 open Hops, Timeline, Map and Events, and Ctrl+, opens Settings.
 - **Settings** holds the defaults for new targets (probing, alerts, logging and webhooks) and the app's own
   options: theme, resuming your targets at start, Start with Windows, the notification area, notifications and
-  updates.
+  updates. The mouse wheel scrolls the page there; it never changes a number box or drop-down.
 - **⋯** at the top right: export the hop table as CSV, save a session, open one, compare with a saved one, check
   for updates, report a problem.
 - The tray icon is gray when nothing is monitored and gets a red badge while a target is alerting. Click it to open
-  the window; right-click for *Stop all*, *Start with Windows* and *Quit*.
+  the window; right-click for *Start all*, *Stop all*, *Start with Windows* and *Quit*.
 
 ## Reading the results
 
@@ -174,6 +189,20 @@ CI starts the app on Ubuntu on every push: the window's self-test, a probe of lo
   the "TTL exceeded" messages they're asked to generate. Only loss that carries through to the destination (the
   last row) is a problem on the path.
 - A latency *step* that appears at one hop and stays in every hop after it is where the delay comes in.
+- **Where the trouble is waits for the evidence.** A loss figure is a count of lost probes, and one lost in three is
+  "33%". So the Map's verdict says nothing until every hop that answers has 20 probes ("Where the trouble is shows
+  after 20 probes at every hop (3 so far)"), and calls loss only when the destination's is at least 1% and more
+  than chance would give (from none, that takes 4 lost probes). It names the place where most of the loss starts,
+  with the hop where it begins, when the probes show that step clearly ("Loss reaching the destination starts in
+  Chicago, US (hop 7, 12%)", or "starts at 192.168.1.1 (hop 1, 8%)" for a router with no place). Otherwise it
+  names the first hop by which the loss has surely begun: "Loss reaching the destination (7%) starts at or before
+  hop 6 (Dallas, US)", or "at hop 6" when the step into that hop is clear too. A destination that never answers
+  has no loss to place: "The destination doesn't answer, so where loss starts can't be told". When other targets'
+  loss starts at the same router, the verdict says so: the trouble is that router or something before it, often
+  your own side. The table keeps the plain figures.
+- **The live numbers cover each hop's last 600 probes**, about 25 minutes at the default interval. Once a hop has
+  them, Sent stops growing, and the header says how far back the destination's go ("the last 25 min"). The
+  [history](#history) has the rest.
 - Sub-millisecond hops show as `<1`: the Windows ICMP API reports whole milliseconds.
 - **Jitter** is the average change in RTT from one reply to the next (lost probes skipped): what a jitter buffer
   has to absorb, and what the MOS formula expects. A path that steps from a steady 20 ms to a steady 60 ms has a
@@ -191,7 +220,13 @@ is then one alert, not one a minute. Until it clears, the banner shows the live 
 go into Events, the banner, a notification (**Settings → Show a notification for alerts**), the
 optional sound and the webhook. An alert's Events entry and webhook also say where on the path the trouble is, as
 the Map does ("Loss reaching the destination starts in Chicago, US (hop 7, 12%)"), with each router placed by its
-name; one whose name names no city stands for itself.
+name, checked against the path's round trips; one with no place stands for itself ("starts at 192.168.1.1"). Until
+every hop has 20 probes, or when nothing stands out, the alert leaves that sentence out.
+
+Alerts and all-clears that come within three seconds of the first share one notification: one target reads
+"example.net: alert" and the alert, several are counted and named ("25 targets alerting", "3 alerting, 2 back to
+normal"), and on Windows a click opens the first target alerting. So a notification comes up to three seconds after
+its alert.
 
 Alerts judge the destination only, the one hop whose numbers aren't muddied by routers deprioritizing ICMP, and
 only once it has answered, so a target that simply blocks ICMP never false-alarms. Such a target's card shows a
@@ -285,15 +320,24 @@ and which route each target was on, when. It goes into one SQLite database on th
 - **Settings → Recording**: turn it off, choose how long to keep probes (7 days), minute summaries and events (a
   year), and a size limit (1 GB; past it the oldest probes go first). **What to record** picks which parts are kept.
   **Open folder** shows the file; **Clear history** empties it. Changes apply at once, to running targets too.
-- **Robust.** Writes happen on their own thread, so probing never waits on the disk, and a crash loses at most the
-  last second. A damaged file is set aside and a new one started; a full disk or a folder that can't be written is a
-  warning in the target's Events. The webhook address is never written to it.
+- **Robust.** Writes happen on their own thread, so probing never waits on the disk. A crash loses about the last
+  second of probes and events, and the summary of the minute in progress (when Windows shuts down or signs you out,
+  the window writes that minute first). A run that a crash or a restart left open ends where its record stops, so
+  its route isn't credited with the time after it.
+- **When the file can't be written.** A file that's read-only, locked by another program, or on a full or failing
+  disk is left as it is. The target's Events say which, and PingerPlot tries again by itself, after 20 seconds and
+  then less often, up to every 5 minutes, and says "History recording is on again". While another program holds
+  the file, what's measured waits in memory and is written once it can be. If a write fails partway, that moment's
+  probes and events are lost, but runs, route changes and minute summaries (up to an hour of them) are written once
+  writing works. Only a file SQLite reports as damaged is set aside, as `history.sqlite3.damaged-<date>`, and a new
+  one started. The webhook address is never written to the file.
 
 **The History page** (next to Targets) shows what a target did over a span of time: the last hour to the last year,
 stepped back and forth with **Earlier** and **Later**, or opened from a target's right-click menu (**Show history**).
 
 - A chart of the destination's latency and loss, with the route in use drawn as a numbered color band above it
-  and reroutes and alerts marked. Hovering reads out the moment under the pointer.
+  and reroutes and alerts marked. A stretch with nothing recorded is a gap in the line. Hovering reads out the
+  moment under the pointer.
 - **Routes**: each route taken in the range, how long and what share of the time, and the destination's latency
   and loss while on it, so the bad path stands out.
 - **Hops**: every router that answered at each hop and how it did, so "which router?" has an answer. Pick a hop
@@ -309,7 +353,10 @@ can open it too.
 - **Probe log** (Settings → Logging and webhooks): every probe of every round to CSV, with a round number, so "did
   every hop spike in the same round?" is a one-line filter. Each target writes its own file (`probe.csv` becomes
   `probe_<target>.csv`), capped at 25 MB with one backup, so a run of weeks can't fill the disk. A rollover that
-  fails (the file is open in Excel) is reported and retried, not silently repeated.
+  fails (the file is open in Excel) is reported and retried, not silently repeated. A name without a full path goes
+  in `PingerPlot` in your Documents folder (a portable copy: `logs` beside its settings), and the line under the box
+  shows each target's whole path. Documents is often synced by OneDrive, which then uploads a file that grows all
+  day: give a full path elsewhere to keep it out.
 - **⋯ → Save session… / Open a saved session…**: the whole run as JSON, every sample included, to look at later.
 - **⋯ → Compare with a saved session…** diffs the live path against one you saved earlier, per hop. A hop whose
   router changed is **rerouted**, with no latency difference: subtracting one router's latency from another's isn't
@@ -327,9 +374,13 @@ replies. It talks to three other places:
   gave by name, to notice when it moves.
 - [ipwho.is](https://ipwho.is), for where each public router is and whose network it's on (the Location and
   Network columns, Details, History and the map): each public hop's address only, the destination's included,
-  never a private, LAN or carrier-NAT one. Each router is asked about once a month (answers are kept in `lookups.json`), one at a time,
-  at most 500 a day. **Settings → Look up where routers are** turns it off; then only the **Map** asks, while
-  it's open. A router's city is also read from its name (`chcgil`, `dfw01`, `Dallas1`), which sends nothing.
+  never a private, LAN or carrier-NAT one. Each router is asked about once a month (answers are kept in
+  `lookups.json`), one at a time, at most 500 requests a day that get a reply. When the service can't be reached, or
+  its replies aren't answers (a filter's block page), lookups wait a minute after five failures in a row, then
+  longer, up to an hour, and the Map says so. **Settings → Look up where routers are** turns it off; then only the
+  **Map** asks, while it's on screen: leaving it, or minimizing the window to the taskbar or tray, stops the asking
+  and drops what was waiting. A router's city is also read from its name (`chcgil`, `dfw01`, `Dallas1`), which
+  sends nothing.
 - GitHub, once a day, for this project's `latest.json` (installed, portable and pipx copies, never a git
   checkout; turn it off in **Settings → Updates**). Nothing is downloaded until you click **Install**; a pipx copy
   is only told to run `pipx reinstall pingerplot`. An installed copy then runs the new installer
@@ -352,7 +403,9 @@ problem…** opens a GitHub issue form with the version filled in, which you edi
 - A portable copy keeps them beside `PingerPlot.exe` instead. Delete `portable.txt` to make it use `%APPDATA%`.
 - On Linux, the menu and sign-in entries are `~/.local/share/applications/pingerplot.desktop` and
   `~/.config/autostart/pingerplot.desktop`, and the icon they use is in `~/.cache/PingerPlot`.
-- Probe logs and saved sessions go wherever you put them.
+- Probe logs go where you put them. One named without a full path goes in `PingerPlot` in your Documents folder
+  (`Documents\PingerPlot`, wherever Windows keeps Documents; on Linux, the XDG documents folder), made when it's
+  first needed, or for a portable copy in `logs` beside its settings. Saved sessions go wherever you put them.
 
 ## Headless runner
 
@@ -489,7 +542,8 @@ need. For full TCP/UDP traceroute, start it elevated when you need it: `-Elevate
 choose **Run as administrator**. Both run the Python the `py` launcher resolves to now, found unelevated, with `-E -s`
 (so a per-user `PYTHONPATH` and user site-packages don't run elevated), and the UAC prompt names that Python. An
 elevated copy takes no log path from `settings.json`, which any program running as you can edit; set one in that
-session if you want the probes logged.
+session if you want the probes logged. The saved paths stay in the file, unopened, for the next normal start. So
+an empty log box in an elevated window means "not used this session": logging can't be turned off for good there.
 
 > **The elevated logon task (`-InstallAutostart`) is retired** as of 1.4.3. It started PingerPlot as administrator at
 > every sign-in with no prompt, and a program running unelevated as you could steer it: register a Python under
@@ -513,6 +567,10 @@ session if you want the probes logged.
 | The window is gone | It's in the notification area: click the tray icon. Starting PingerPlot again also brings it back, on Linux too (one copy runs at a time). |
 | "Windows protected your PC" | **More info** should show the publisher, James Cupps, then **Run anyway**. |
 | "The probe log couldn't roll over" in Events | The CSV is open in another program, usually Excel. It keeps appending and tries again a minute later. |
+| Where's the probe log? | A name without a full path goes in `Documents\PingerPlot` (a portable copy: `logs` beside its settings). The line under the log box in Settings, or in a target's **Edit settings**, shows the whole path. |
+| "History recording is off: can't open … another program has it locked" (or "it is read-only") | The history file was left as it is, and PingerPlot tries again by itself, up to every 5 minutes, then says "History recording is on again". A lock often clears by itself (the window and the headless runner share the file, and each cleans it up once an hour); otherwise close whatever else has it open, or make it writable. |
+| The Map says "lookups paused: can't reach the lookup service" | ipwho.is can't be reached: offline, or a filter blocks it. Lookups wait a minute, then longer, up to an hour, until one is answered. Places already found are kept. |
+| "Where the trouble is shows after 20 probes at every hop" | Normal for a new target: the verdict waits for 20 probes at every hop (see [Reading the results](#reading-the-results)). A hop newly added to the path starts that count again. |
 | The update didn't install | Details are in `update.log` in the settings folder. The previous version keeps running; the release page always has the full installer. If the headless runner runs from PingerPlot's folder (a Task Scheduler task), stop it first: Windows won't replace a program that's running, and PingerPlot says so rather than start an update that can't finish. |
 | "ICMP backend unavailable" on Linux | `sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"` (see [Platform](#platform)). |
 
