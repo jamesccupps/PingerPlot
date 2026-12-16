@@ -404,6 +404,71 @@ def test_clearing_empties_the_history_but_running_targets_keep_recording(tmp_pat
     assert len(r.segments("live")) == 1, "the route it's on survives"
 
 
+def test_clear_history_in_one_program_leaves_the_others_run_alone(tmp_path):
+    """The window's Clear history deleted the headless runner's run in
+    progress; the window's next target took its id, and the runner's probes
+    (999 ms, half lost) were recorded as that target's."""
+    clock = Clock()
+    gui = Recorder(tmp_path, clock=clock, program="gui").start()
+    head = Recorder(tmp_path, clock=clock, program="headless").start()
+    a = gui.begin_run("a.example.net", "icmp", None, {})
+    assert gui.flush()
+    x = head.begin_run("x.example.net", "icmp", None, {})
+    head.probe(x, T0, 1, 1, ROUTER, 5.0, 0)
+    assert head.flush()
+    gui.clear()
+    b = gui.begin_run("b.example.net", "icmp", None, {})
+    assert gui.flush()
+    for i in range(20):
+        head.probe(x, T0 + 1 + i, 2 + i, 1, ROUTER if i % 2 else None, 999.0 if i % 2 else None,
+                   0 if i % 2 else 11010)
+    clock.t = T0 + 120
+    for rec, run in ((head, x), (gui, a), (gui, b)):
+        rec.end_run(run)
+    head.close()
+    gui.close()
+    r = Reader(tmp_path)
+    try:
+        assert r.probes("b.example.net", 0, T0 + 120) == []
+        assert len(r.probes("x.example.net", 0, T0 + 120)) == 20
+        assert {row["target"]: row["program"] for row in r.runs()} == {
+            "a.example.net": "gui", "x.example.net": "headless", "b.example.net": "gui"}
+    finally:
+        r.close()
+
+
+def test_a_run_deleted_under_its_writer_goes_on_in_a_row_of_its_own(tmp_path):
+    """As an older version's Clear history leaves it: the run's row deleted,
+    its id taken by another program's new run. The writer went on writing
+    under that id."""
+    clock = Clock()
+    head = Recorder(tmp_path, clock=clock, program="headless").start()
+    x = head.begin_run("x.example.net", "icmp", None, {})
+    head.route(x, T0, [[ROUTER], [DEST]])
+    head.probe(x, T0, 1, 1, ROUTER, 5.0, 0)
+    assert head.flush()
+    db = sqlite3.connect(head.path, isolation_level=None)
+    for table in ("probes", "minutes", "events", "segments", "routes", "runs"):
+        db.execute(f"DELETE FROM {table}")
+    db.execute("INSERT INTO runs(target, mode, options, started, program) "
+               "VALUES('b.example.net', 'icmp', '{}', ?, 'gui')", (T0 + 1,))
+    db.close()
+    for i in range(5):
+        head.probe(x, T0 + 2 + i, 2 + i, 1, ROUTER, 999.0, 0)
+    clock.t = T0 + 120
+    head.end_run(x)
+    head.close()
+    r = Reader(tmp_path)
+    try:
+        assert r.probes("b.example.net", 0, T0 + 120) == []
+        assert [p["rtt"] for p in r.probes("x.example.net", 0, T0 + 120)] == [999.0] * 5
+        (run,) = r.runs("x.example.net")
+        assert run["started"] == T0 and run["ended"] == T0 + 120
+        assert len(r.segments("x.example.net")) == 1, "and the route it is on"
+    finally:
+        r.close()
+
+
 def test_disk_bytes_counts_the_file_and_its_log(tmp_path):
     assert history.disk_bytes(tmp_path) == 0
     rec = _rec(tmp_path)

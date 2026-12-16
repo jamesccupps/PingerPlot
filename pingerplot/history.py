@@ -851,19 +851,19 @@ class Recorder:
 
         def clear() -> None:
             # Everything goes except what keeps runs in progress recording:
-            # their run rows and the route each is on.
-            active = tuple(run.row for run in live.values()
-                           if run.row is not None and run.ended is None) or (-1,)
-            marks = ",".join("?" * len(active))
+            # their run rows and the route each is on. Every program's: the
+            # other one (the window, or the headless runner) may be recording
+            # too. Its rows deleted, their ids went to the next runs made, and
+            # its probes were recorded under another target.
             for table in ("probes", "minutes", "events"):
                 db.execute(f"DELETE FROM {table}")
             # What the size limit deleted is gone with the rest: no longer its doing.
             db.execute("DELETE FROM meta WHERE key IN ('capped_probes', 'capped_minutes', "
                        "'capped_events')")
-            db.execute(f"DELETE FROM segments WHERE end IS NOT NULL "
-                       f"OR run NOT IN ({marks})", active)
+            db.execute("DELETE FROM segments WHERE end IS NOT NULL "
+                       "OR run NOT IN (SELECT id FROM runs WHERE ended IS NULL)")
             db.execute("DELETE FROM routes WHERE id NOT IN (SELECT route FROM segments)")
-            db.execute(f"DELETE FROM runs WHERE id NOT IN ({marks})", active)
+            db.execute("DELETE FROM runs WHERE ended IS NOT NULL")
             minutes.clear()
             flushed.clear()
             last_rtt.clear()
@@ -928,22 +928,31 @@ class Recorder:
                     item[1].set()
 
         def revive() -> None:
-            """A run of ours that the file says has ended was closed by
-            another copy of this program as it started (_close_abandoned
-            takes every open run of the program's for one that died): open
-            it again, and the segment it is on."""
+            """Check that the file still has each of our runs in progress, as
+            ours. One deleted under us (Clear history in the other program,
+            or in a version before this one) is written again in a row of its
+            own: its id may already be another run's, and writing on under it
+            put our probes under that run's target. One the file says has
+            ended was closed by another copy of this program as it started
+            (_close_abandoned takes every open run of the program's for one
+            that died): open it again, and the segment it is on."""
             ours = {run.row: run for run in live.values()
                     if run.row is not None and run.ended is None}
             if not ours:
                 return
             marks = ",".join("?" * len(ours))
-            for (row,) in db.execute(f"SELECT id FROM runs WHERE ended IS NOT NULL "
-                                     f"AND id IN ({marks})", tuple(ours)).fetchall():
-                db.execute("UPDATE runs SET ended = NULL WHERE id = ?", (row,))
-                seg = ours[row].seg
-                if seg is not None:
-                    db.execute("UPDATE segments SET end = NULL WHERE rowid = ? AND run = ?",
-                               (seg[0], row))
+            found = {row: (target, started, ended) for row, target, started, ended in db.execute(
+                f"SELECT id, target, started, ended FROM runs WHERE id IN ({marks})", tuple(ours))}
+            for row, run in ours.items():
+                target, started, ended = found.get(row, (None, None, None))
+                if target != run.target or started != run.started:
+                    run.row = run.seg = None
+                    run.dirty = True             # settle() writes it again, now
+                elif ended is not None:
+                    db.execute("UPDATE runs SET ended = NULL WHERE id = ?", (row,))
+                    if run.seg is not None:
+                        db.execute("UPDATE segments SET end = NULL WHERE rowid = ? AND run = ?",
+                                   (run.seg[0], row))
 
         def new_file() -> None:
             # Nothing of any run is in the file that is (or will be) open now.
