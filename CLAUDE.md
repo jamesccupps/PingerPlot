@@ -108,8 +108,20 @@ site-packages enabled; `py -3.12` matches the release build). Linux needs
   replies used to read as the destination's loss.
 - **Jitter** is the mean absolute difference between consecutive received RTTs (lost probes skipped), not the
   standard deviation (changed in 1.3.3). It's the jitter term in `mos()`'s simplified E-model.
-- **Alerts** judge the destination hop only, gated on it having answered and on a full window; keys are
-  `(ttl, kind)`; a route change retires the old destination's keys. Beep, events and the webhook happen outside the
+- **Alerts** judge the destination hop only, gated on it having answered (`Hop.answered`, a lifetime flag: the
+  sample window holds no reply once an outage outlasts it) and on a full window; keys are `(ttl, kind)`; a route
+  change retires the old destination's keys. An alert clears after `ALERT_CLEAR_WINDOWS` windows of clean rounds
+  (`_alert_clean`); tests that want an immediate clear set that constant to 0.
+- **A destination answers any TTL at or past its distance.** So a reply from past the end is not evidence it moved
+  (`_grow_route` asks the old TTL in the same wave, and lengthens on a router's TTL-exceeded there or after
+  `GROW_CONFIRM` searches in a row), and the first trace can overshoot (`_shrink_route` says so instead of "Route
+  shortened" when no router ever answered in between). Searches for a missing destination back off
+  (`_search_at`); one that never answered is looked for past the last router (`_first_contact`).
+- **A reply with an address but no round trip is a router's "unreachable"**, not the hop's router: `Hop.record`
+  doesn't adopt it, `PingResult.responded` is False for it, and `_note_unreachable` names it in Events.
+- **`Monitor.auto_retry`** (the window sets it; headless uses `supervise()`) retries a failed start inside the
+  worker (`_start_up`), `retrying` holding the reason. **DNS follow** waits for the old address to go quiet or an
+  hour out of the answers (`DNS_FOLLOW_AFTER_S`). Beep, events and the webhook happen outside the
   lock. Event kinds: `route`, `alert`, `clear`, `info`, `warn` (`warn` never beeps or fires the webhook).
 - **Webhooks never log or show the full URL** (`_webhook_host()`): Slack, Teams and ntfy put the secret in the path.
   A failed delivery is a `warn` event.
@@ -166,6 +178,10 @@ site-packages enabled; `py -3.12` matches the release build). Linux needs
 - `tests/conftest.py` puts `tests/` on `sys.path` and imports `gui_harness` (which imports tkinter optionally: a
   skip raised while loading conftest is a collection error). The `app` fixture redirects `%APPDATA%` first, cancels
   the refresh timer and geo worker, and reports the ICMP backend available (its dialog would hang under xvfb).
+- `tests/sim_network.py` is a pretend path (`SimPath`: routers by TTL, silent hops, seeded loss, an outage, a
+  destination that answers any TTL from its distance on) and `Sim` runs the worker's own round against it with no
+  sockets, threads or clock. Anything about outages, lossy paths or route length belongs in
+  `tests/test_sim_outages.py`: "an hour at 30% loss" is a one-line test there.
 - `tests/mock_router.py` stands in for the `SIO_RCVALL` capture socket with a loopback socket fed router-shaped ICMP
   errors, so the TCP/UDP round loops run their real `select()`/`recvfrom()` code.
 - Live probes go to loopback only, plus one TTL-1 probe that accepts any answer. `test_ci_coverage_gate.py` fails the

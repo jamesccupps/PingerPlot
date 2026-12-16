@@ -4,7 +4,72 @@ All notable changes to PingerPlot are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/).
 
-## [1.7.2] — 2026-12-01
+## [Unreleased]
+
+What PingerPlot does when a destination stops answering, gets lossy or was
+never answering. A review on 2026-12-16 ran the engine against simulated
+outages, which the tests never had, and these are what it found.
+
+### Fixed
+
+- **The loss alert cleared itself during a long outage.** After 600 lost
+  probes in a row (25 to 30 minutes at the defaults) PingerPlot logged
+  "Cleared", sent the clear webhook and showed no alert, with the target
+  still down. The MOS alert did the same.
+- **A target that was down when it started was never seen to come back.** The
+  rounds went only as far as the last router that answered the first trace.
+  It is now looked for past that router, less and less often, and an
+  information line says when it answers.
+- **Lossy spells and recoveries were reported as route changes.** A probe from
+  past the destination that got through "found" it farther away: "Route
+  lengthened", the alert cleared as "route changed", a route written to the
+  history, then "Route shortened" and the alert again. 28 times an hour at 30%
+  loss on a route that never changed. The route is now lengthened only when a
+  router answers where the destination did, or after three searches in a row
+  agree.
+- **A down target sent about 2.5 times the probes**, searching past the
+  destination on every round. The searches now thin out: after 3 missed
+  rounds, 6, 12, 24, 48, then every 48.
+- **A router's "destination unreachable" was taken for the hop's router.** The
+  destination's row took the router's address, "Route changed" was logged, and
+  the loss alert waited for a whole new window (round 20, not round 4). A
+  first trace through such a router listed it at every hop to the maximum. In
+  TCP and UDP modes a firewall refusing to forward showed at every deeper hop
+  with 0% loss. The reply is now a lost probe, and Events names the router
+  that sent it.
+- **A dead destination looked healthy in the window.** A target that never
+  answers got a green card and "Destination: 0% loss", both taken from the
+  last router that did answer. It now has a gray ring, "No reply from the
+  destination", and a line naming the last hop that answers.
+- **The window never retried a target that couldn't start.** Started by
+  Windows before the network was up, every target stopped ("Cannot resolve",
+  "No route", "No reply") and stayed stopped. Each now tries again after 30
+  seconds, doubling to 5 minutes, and its card says why it is waiting.
+- **The graph, timeline and map ran one round behind the hop table**, and
+  stayed a sample short for as long as a target was paused.
+- A route that got shorter only because the first trace had overshot (a probe
+  to the destination was lost while its distance was measured) is an
+  information line now, not a "Route shortened" event.
+
+### Changed
+
+- **An alert clears once the path has stayed healthy**, not at the first good
+  window: two alert windows' worth of rounds on the good side (at most 60).
+  Until then the banner shows the live value marked "(recovering)". A path
+  sitting at its threshold was an alert every minute or so, each with its
+  sound, notification and webhook: 48 an hour at a true 20% loss against a
+  20% threshold, about 3 now. The cost is a later "recovered": about 2
+  minutes 20 seconds after the path is clean at the defaults, where it took
+  about 45 seconds.
+- **A name that moves is followed when its address stops answering**, or when
+  it has been missing from every lookup for an hour, not at the first lookup
+  without it. Big services answer with a few addresses out of a larger pool,
+  a different few each time, and each "move" started the target over: every
+  6 to 9 minutes for names like `outlook.office365.com` and `github.com`.
+  Events says once that the name now resolves elsewhere. A service that moves
+  by DNS while its old address still answers pings is followed an hour later
+  than it was.
+
 
 The Windows release of 1.7.1's fixes, and an update fix for copies started
 through a junction, as Scoop starts them.

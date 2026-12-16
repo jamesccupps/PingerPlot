@@ -168,6 +168,8 @@ CI starts the app on Ubuntu on every push: the window's self-test, a probe of lo
 
 ## Reading the results
 
+- **A router that says the destination can't be reached** ("destination unreachable") is named in Events, and
+  the probe counts as lost. It isn't shown as a hop: it answers that for every probe that gets as far as it.
 - **Loss at a hop in the middle while the destination stays clean is normal.** Many routers rate-limit or ignore
   the "TTL exceeded" messages they're asked to generate. Only loss that carries through to the destination (the
   last row) is a problem on the path.
@@ -183,14 +185,19 @@ CI starts the app on Ubuntu on every push: the window's self-test, a probe of lo
 
 **Settings → Alerts** (or a target's **Edit settings**): packet loss at or above X %, average latency at or above
 Y ms, MOS at or below Z, over the last N probes. The window is what makes it "sustained": a single spike won't trip
-a 20-probe window. `0` turns a check off. An alert raises when it crosses the threshold and clears by itself when it
-recovers; both go into Events, the banner, a notification (**Settings → Show a notification for alerts**), the
+a 20-probe window. `0` turns a check off. An alert raises when it crosses the threshold and clears by itself once
+the path has stayed back under it for two windows' worth of rounds (at most 60): a path that sits at its threshold
+is then one alert, not one a minute. Until it clears, the banner shows the live value marked "(recovering)". Both
+go into Events, the banner, a notification (**Settings → Show a notification for alerts**), the
 optional sound and the webhook. An alert's Events entry and webhook also say where on the path the trouble is, as
 the Map does ("Loss reaching the destination starts in Chicago, US (hop 7, 12%)"), with each router placed by its
 name; one whose name names no city stands for itself.
 
 Alerts judge the destination only, the one hop whose numbers aren't muddied by routers deprioritizing ICMP, and
-only once it has answered, so a target that simply blocks ICMP never false-alarms. The window counts only probes
+only once it has answered, so a target that simply blocks ICMP never false-alarms. Such a target's card shows a
+gray ring and "No reply from the destination", and the line under its name gives the last hop that does answer:
+that hop's numbers are a router's, not the target's. (TCP with **Destination only** usually can check a target
+that ignores pings.) If it starts answering later, PingerPlot notices and says so in Events. The window counts only probes
 since the destination took its current hop number: after a reroute, a hop's history can belong to a router that
 held that TTL in the meantime, and its rate-limited "TTL exceeded" replies aren't the destination's loss. The hop
 table still shows per-TTL statistics across responders, as `mtr` does.
@@ -266,8 +273,10 @@ and which route each target was on, when. It goes into one SQLite database on th
   names the hops that moved. A hop that takes turns between routers (load balancing over parallel links) is noted
   once and not reported again. A route that comes back is recognized as the one seen before.
 - **A name that moves is followed.** A target given by name is looked up again every 5 minutes. If the address
-  being probed is no longer among the answers (a service sending you to another front end, say), that's an event,
-  and PingerPlot traces the route to the new address. Round-robin DNS that only rotates the order isn't a move.
+  being probed is no longer among the answers, Events says so once. PingerPlot moves to the new address, and traces
+  the route to it, when the old one stops answering or has been out of the answers for an hour. Not sooner: big
+  services answer with a few addresses out of a larger pool, a different few each time, and following each one
+  would start the target over every few minutes. Round-robin DNS that only rotates the order isn't a move.
 - **Settings → Recording**: turn it off, choose how long to keep probes (7 days), minute summaries and events (a
   year), and a size limit (1 GB; past it the oldest probes go first). **What to record** picks which parts are kept.
   **Open folder** shows the file; **Clear history** empties it. Changes apply at once, to running targets too.
@@ -489,7 +498,8 @@ session if you want the probes logged.
 | "Full TCP/UDP traceroute needs Administrator" | Click **Restart as administrator** beside it (or ⋯ → Restart as administrator), or use ICMP, or TCP with **Destination only**. From source, `launch.ps1 -Elevated`. |
 | "Full TCP/UDP traceroute is Windows-only for now" (Linux, macOS) | Use ICMP, or TCP with **Destination only**. |
 | "PingerPlot's window needs Tk" (Linux) | Install the package it names for your distribution (see [Linux](#linux)). |
-| A target shows "Cannot resolve" | DNS for that name failed. The window doesn't retry by itself: **⋯ → Start** on its card once the network is up. (The headless runner retries.) |
+| A target shows "Name not found · trying again" (or "No network route", "Nothing answers") | It couldn't start, usually because PingerPlot was started before the network was up. It tries again by itself: after 30 seconds, then less often, up to every 5 minutes. The line under its name and Events have the full reason. |
+| A target shows "No reply from the destination" | The target itself has never answered; the hops listed are the routers on the way that did. It may be down, or it may ignore pings: try TCP with **Destination only** on a port it serves (443, say). |
 | No notification for an alert | **Settings → Show a notification for alerts**, then Windows' *Settings → System → Notifications* for PingerPlot, and Do not disturb. |
 | The window is gone | It's in the notification area: click the tray icon. Starting PingerPlot again also brings it back, on Linux too (one copy runs at a time). |
 | "Windows protected your PC" | **More info** should show the publisher, James Cupps, then **Run anyway**. |
