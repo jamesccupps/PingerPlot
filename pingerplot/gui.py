@@ -75,6 +75,20 @@ def _csv_num(v: Optional[float]) -> str:
     return "" if v is None else f"{v:.1f}"
 
 
+
+_SHORT_REASONS = (("Cannot resolve", "Name not found"), ("No route", "No network route"),
+                  ("No reply", "Nothing answers"), ("Source IP", "Source address not on this PC"))
+
+
+def _short_reason(status: str) -> str:
+    """Why a target can't start, short enough for its card. The full
+    sentence is in the status line and in Events."""
+    for start, short in _SHORT_REASONS:
+        if status.startswith(start):
+            return short
+    return status.split(". ", 1)[0].rstrip(".")
+
+
 class App:
     def __init__(self, root: tk.Tk, use_tray: bool = False, start_minimized: bool = False,
                  resume: bool = False) -> None:
@@ -820,6 +834,10 @@ class App:
 
         if mon is None:
             mon = Monitor(recorder=self.recorder)
+            # Started by Windows at sign-in, the targets are often resumed
+            # before the network is up: each tries again by itself instead
+            # of staying stopped until someone presses Start on its card.
+            mon.auto_retry = True
             self._monitors[target] = mon
         mon.start(target, **options)
         self._notify_seq[target] = -1       # a restart numbers its events from 0 again
@@ -1449,9 +1467,15 @@ class App:
             return "idle"
         if mon.paused:
             return "paused"
+        if mon.retrying:
+            return "waiting"
         if mon.active_alerts():
             return "alert"
-        n, loss, avg, _j, _reached = mon.summary()
+        n, loss, avg, _j, reached = mon.summary()
+        if n and not reached:
+            # The numbers are the last router's that answers, not the
+            # target's: green on them said a host that was down was fine.
+            return "silent"
         if n and loss is not None and (loss > 0 or (avg is not None and avg >= BAD_MS)):
             return "warn"
         return "ok"
@@ -1499,8 +1523,13 @@ class App:
                 stats = "Stopped"
             elif mon.paused:
                 stats = "Paused"
+            elif mon.retrying:
+                stats = _short_reason(mon.retrying) + "  ·  trying again"
             elif not n:
                 stats = "Tracing the route…"
+            elif not reached:
+                stats = (f"No reply from the destination  ·  {n} hop{'s' if n != 1 else ''} answer"
+                         if not mon.final_hop_only else "No reply from the destination")
             else:
                 score = mos(avg, jitter, loss) if reached else None
                 parts = [f"{n} hop{'s' if n != 1 else ''}",
@@ -1555,7 +1584,14 @@ class App:
         else:
             colour = c["green"] if score >= 4.0 else c["amber"] if score >= 3.1 else c["red"]
             self.mos_label_w.configure(text=f"MOS {score:.1f} · {mos_label(score)}", foreground=colour)
-        if dest is not None:
+        if dest is not None and not mon.reached_target and not mon.final_hop_only:
+            # The last row is the deepest router that answers. Its numbers
+            # under the word "Destination" read as the target's.
+            avg = f"  ·  {fmt_ms(dest.avg)} ms average" if dest.avg is not None else ""
+            self.detail_stats.configure(
+                text=f"The destination isn't answering. Last hop that does: hop {dest.ttl}, "
+                     f"{dest.loss_pct:.0f}% loss{avg}")
+        elif dest is not None:
             jit = f"  ·  jitter {fmt_ms(dest.jitter)} ms" if dest.jitter is not None else ""
             avg = f"{fmt_ms(dest.avg)} ms average" if dest.avg is not None else "no reply yet"
             self.detail_stats.configure(
@@ -1601,7 +1637,8 @@ class App:
         for iid in self.tree.get_children():
             if iid not in desired:
                 self.tree.delete(iid)
-        last_ttl = views[-1].ttl if views else None
+        # The last row is the destination's only once it has answered.
+        last_ttl = views[-1].ttl if views and self.monitor.reached_target else None
         where = self._locator(views=views)
         for v in views:
             iid = str(v.ttl)

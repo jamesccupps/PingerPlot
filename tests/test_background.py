@@ -39,6 +39,7 @@ class FakeMonitor:
 
     def __init__(self, running=True, alerts=()):
         self.running, self.paused, self._alerts = running, False, list(alerts)
+        self.retrying = ""
         self._events, self.reached_target = [], True
 
     def samples_for(self, ttl):

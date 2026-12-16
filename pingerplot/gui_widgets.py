@@ -140,7 +140,11 @@ class TargetCard(ttk.Frame):
     Tab reaches the selected card, Up and Down select the one above or below
     (``on_step``), and the Menu key or Shift+F10 opens its menu."""
 
-    DOTS = {"ok": "green", "alert": "red", "warn": "amber", "idle": "text3", "paused": "text3"}
+    DOTS = {"ok": "green", "alert": "red", "warn": "amber", "idle": "text3", "paused": "text3",
+            "waiting": "amber", "silent": "text2"}
+    # A ring, not a dot, for a target with no reading of its own: one whose
+    # destination isn't answering, or that hasn't been able to start.
+    RINGS = ("silent", "waiting")
 
     def __init__(self, parent, look, name: str, on_select: Callable[[str], None],
                  on_menu: Callable[[str, int, int], None],
@@ -187,7 +191,8 @@ class TargetCard(ttk.Frame):
             "Selected.Tile.TFrame" if selected else "Tile.TFrame")
         # Only the selected card is in the Tab order (Up and Down move on).
         self.configure(style=style, takefocus=bool(selected))
-        self.dot.configure(foreground=self.look.c[self.DOTS.get(state, "text3")])
+        self.dot.configure(foreground=self.look.c[self.DOTS.get(state, "text3")],
+                           text="○" if state in self.RINGS else "●")
         self.title.configure(text=title)
         self.stats.configure(text=stats)
 
