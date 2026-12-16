@@ -385,6 +385,10 @@ Relative `log_path`s resolve next to the config file, and the folder is created 
 `defaults` would put every target in one file; when several targets resolve to the same path, each gets its own
 `<name>_<target>.csv` instead (and the runner says so). To run it at sign-in or boot, point a **Task Scheduler**
 task at `pingerplot-headless.exe C:\path\to\monitor.json` (or `pythonw.exe -m pingerplot.headless …` from source).
+On the task's **Settings** tab, clear **Stop the task if it runs longer than 3 days**: it's on by default, and it
+ends the runner without a word. Anything that keeps the runner from starting (a typo in the config, a wrong path to
+it, a target with a bad option) is written to `headless-error.log` in the settings folder, since no one sees the
+console.
 Besides the status lines, it prints every event as it happens: alerts raised and cleared, route changes, and
 warnings such as a probe log it couldn't open or a webhook that wasn't delivered.
 

@@ -60,6 +60,13 @@ outages, which the tests never had, and these are what it found.
   stamped when the round's results were all in, not when it was sent: 1
   second late in ICMP whenever a hop is silent, 3 in TCP, in the samples, the
   probe CSV and the history. They carry the send time now.
+- **The headless runner could fail to start, or stop, without a trace.** Run
+  by Task Scheduler, a typo in the config or a wrong path to it ended the run
+  with nothing written anywhere, and targets skipped for a bad option were
+  counted as started. Both go to `headless-error.log` now. One line of output
+  that couldn't be written (a full disk, a closed pipe) ended every monitor;
+  it is skipped instead. The README's Task Scheduler recipe now says to clear
+  "Stop the task if it runs longer than 3 days".
 - **A dead destination looked healthy in the window.** A target that never
   answers got a green card and "Destination: 0% loss", both taken from the
   last router that did answer. It now has a gray ring, "No reply from the

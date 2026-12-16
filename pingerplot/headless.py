@@ -137,7 +137,7 @@ class Target:
 
 
 def supervise(targets: List[Target], now: float,
-              log: Callable[[str], None] = print) -> None:
+              log: Callable[[str], None] = lambda line: _say(line)) -> None:
     """Restart any target whose monitor has stopped.
 
     Monitor._run exits with running = False on a name it cannot resolve, or on
@@ -198,7 +198,7 @@ def _build_monitors(cfg: dict, base_dir: Path,
         try:
             target, kwargs = _target_options(defaults, tcfg)
         except (ValueError, TypeError, AttributeError) as exc:
-            print(f"Skipping target {tcfg!r}: {exc}", file=sys.stderr)
+            _problem(f"Skipping target {tcfg!r}: {exc}")
             continue
         if not target:
             continue
@@ -238,11 +238,11 @@ def _build_monitors(cfg: dict, base_dir: Path,
             m.start(target, **kwargs)
             targets.append(Target(target, m, kwargs))
         except (ValueError, TypeError, OSError) as exc:
-            print(f"Skipping target {tcfg!r}: {exc}", file=sys.stderr)
+            _problem(f"Skipping target {tcfg!r}: {exc}")
     return targets
 
 
-def print_status(targets: List[Target], log: Callable[[str], None] = print) -> None:
+def print_status(targets: List[Target], log: Callable[[str], None] = lambda line: _say(line)) -> None:
     """One console line per target - reuses the cheap Monitor.summary()."""
     log(f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] {len(targets)} target(s):")
     for t in targets:
@@ -268,7 +268,30 @@ def _flush() -> None:
     stdout at all: sys.stdout is None, and flushing it raised AttributeError
     out of the run loop at the first status line or event."""
     if sys.stdout is not None:
-        sys.stdout.flush()
+        try:
+            sys.stdout.flush()
+        except (OSError, ValueError):
+            pass                    # see _say
+
+
+def _say(*args, **kwargs) -> None:
+    """print(), for a run nobody may be reading. Output redirected to a disk
+    that fills, or a pipe whose reader has gone, makes print raise OSError;
+    that escaped the run loop and ended every monitor, a second after the
+    first line that couldn't be written. The monitoring matters more than
+    the line."""
+    try:
+        print(*args, **kwargs)
+    except (OSError, ValueError):
+        pass
+
+
+def _problem(message: str) -> None:
+    """Something that stops the run, or drops a target from it: to stderr,
+    and to the error log, which is all there is when Task Scheduler runs it
+    with no console."""
+    _say(message, file=sys.stderr)
+    errorlog.note(message)
 
 
 def _tolerant_streams() -> None:
@@ -289,7 +312,7 @@ def _console(line: str) -> None:
     console is still cp1252/cp437: an unencodable character would raise out of
     the run loop and stop every monitor."""
     enc = getattr(sys.stdout, "encoding", None) or "ascii"
-    print(line.encode(enc, "replace").decode(enc, "replace"))
+    _say(line.encode(enc, "replace").decode(enc, "replace"))
 
 
 def print_events(targets: List[Target], log: Optional[Callable[[str], None]] = None) -> None:
@@ -574,6 +597,10 @@ def main(argv=None) -> int:
         print(f"Wrote starter config to {cfg_path} - edit it, then run without --init.")
         return 0
 
+    # Before the config is read: run by Task Scheduler nothing reads the
+    # console, and a typo in the config, or a wrong path to it, ended the run
+    # with exit code 1 and no line anywhere saying why.
+    errorlog.install("headless")
     try:
         # utf-8-sig, not utf-8: this file is hand-authored on Windows, where
         # PowerShell 5.1's `Set-Content -Encoding utf8` and a number of editors
@@ -583,10 +610,10 @@ def main(argv=None) -> int:
         # present and is identical to utf-8 otherwise.
         cfg = json.loads(cfg_path.read_text(encoding="utf-8-sig"))
     except (OSError, ValueError) as exc:
-        print(f"Cannot read config {cfg_path}: {exc}", file=sys.stderr)
+        _problem(f"Cannot read config {cfg_path}: {exc}")
         return 1
     if not isinstance(cfg, dict) or not cfg.get("targets"):
-        print("Config must be a JSON object with a non-empty 'targets' list.", file=sys.stderr)
+        _problem(f"Config {cfg_path} must be a JSON object with a non-empty 'targets' list.")
         return 1
 
     try:
@@ -594,28 +621,29 @@ def main(argv=None) -> int:
                            else float(cfg.get("status_interval", 60)))
     except (TypeError, ValueError) as exc:
         # It was outside any handler: a traceback instead of a reason.
-        print(f"Config: status_interval must be a number of seconds ({exc}).", file=sys.stderr)
+        _problem(f"Config: status_interval must be a number of seconds ({exc}).")
         return 1
 
-    print(f"PingerPlot {__version__} headless - starting "
-          f"{len(cfg['targets'])} target(s). Ctrl-C to stop.")
-    # Run by Task Scheduler, nothing reads the console: errors go to a file
-    # as well (errorlog.py), beside the window's.
-    errorlog.install("headless")
-    errorlog.note(f"PingerPlot {__version__} headless started with {len(cfg['targets'])} target(s)")
+    _say(f"PingerPlot {__version__} headless - starting "
+         f"{len(cfg['targets'])} target(s). Ctrl-C to stop.")
     # The same history database the window uses, so its History view shows
     # what this runner recorded. A "recording" object in the config tunes it.
     recorder = history.open_recorder(cfg, "headless")
     if recorder is None:
-        print("History recording is off (\"recording\": {\"enabled\": false}).")
+        _say("History recording is off (\"recording\": {\"enabled\": false}).")
     else:
-        print(f"Recording history to {recorder.path}")
+        _say(f"Recording history to {recorder.path}")
     targets = _build_monitors(cfg, cfg_path.resolve().parent, recorder)
     if not targets:
-        print("No valid targets to monitor.", file=sys.stderr)
+        _problem("No valid targets to monitor.")
         if recorder is not None:
             recorder.close()
         return 1
+    # How many actually started, not how many the config lists: the log said
+    # "started with 3 target(s)" when two of the three had been skipped.
+    skipped = len(cfg["targets"]) - len(targets)
+    errorlog.note(f"PingerPlot {__version__} headless started with {len(targets)} target(s)"
+                  + (f"; {skipped} skipped (see above)" if skipped else ""))
     _warn_if_icmp_unusable(targets)
 
     reset_stop()                 # a previous run in this process must not linger
@@ -655,9 +683,9 @@ def main(argv=None) -> int:
     except KeyboardInterrupt:
         pass
     finally:
-        print("Stopping...")
+        _say("Stopping...")
         shutdown_all(targets)
-        print("Stopped.")
+        _say("Stopped.")
     return 0
 
 
