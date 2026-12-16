@@ -90,3 +90,62 @@ def test_the_target_list_works_like_a_list_box(shown):
         for name in ("a.example.com", "b.example.com", "c.example.com"):
             app._monitors.pop(name).shutdown()
         app._update_cards()
+
+
+# --- the hop table's menu (the 2026-12-16 review): Details and Copy had no keyboard path ---
+
+@pytest.fixture
+def hops(shown, monkeypatch):
+    """Three hops in the table, the middle one selected, and menus recorded
+    instead of posted (a posted menu waits for a click)."""
+    from pingerplot.model import HopView
+    app = shown
+    app._monitors["192.0.2.9"] = Monitor()
+    app._active = "192.0.2.9"
+    app._update_table([
+        HopView(ttl=t, address=f"198.51.100.{t}", hostname=f"r{t}.example.net", last_status=0, sent=5,
+                received=5, loss_pct=0.0, current=4.0, avg=4.0, best=4.0, worst=4.0, jitter=0.1)
+        for t in (1, 2, 3)])
+    app.tree.selection_set("2")
+    app.tree.focus("2")
+    app.menus = []
+    monkeypatch.setattr(app, "_popup", lambda menu, x, y: app.menus.append((menu, x, y)))
+    yield app
+    app._monitors.pop("192.0.2.9").shutdown()
+
+
+def _labels(menu):
+    return [menu.entrycget(i, "label") for i in range(menu.index("end") + 1) if menu.type(i) == "command"]
+
+
+@pytest.mark.parametrize("key", ["<Return>", "<Shift-F10>", "the Menu key"])
+def test_a_key_opens_the_selected_hops_menu(hops, key):
+    app = hops
+    if key == "the Menu key":           # <App> on Windows, <Menu> on X11, none on a Mac
+        from pingerplot import gui_widgets
+        key = {"win32": "<App>", "x11": "<Menu>"}.get(gui_widgets.windowing_system(app.tree))
+        if key is None:
+            pytest.skip("no Menu key here")
+    press(app.tree, key)
+    assert len(app.menus) == 1, f"{key} opened no menu"
+    menu, x, y = app.menus[0]
+    assert _labels(menu) == ["Details…", "Copy address   198.51.100.2",
+                             "Copy hostname   r2.example.net", "Copy row"]
+    assert x >= app.tree.winfo_rootx() and y > app.tree.winfo_rooty(), "under its row, not at 0, 0"
+    assert app._pinned and app._selected_ttl == 2, "the hop it was opened for stays selected"
+
+
+def test_the_right_button_still_opens_the_row_under_it(hops, monkeypatch):
+    app = hops
+    monkeypatch.setattr(app.tree, "identify_row", lambda y: "3")
+    app._on_hop_menu(type("Click", (), {"y": 0, "x_root": 11, "y_root": 22})())
+    menu, x, y = app.menus[0]
+    assert (x, y) == (11, 22) and "Copy address   198.51.100.3" in _labels(menu)
+    assert app.tree.selection() == ("3",)
+
+
+def test_no_selection_no_menu(hops):
+    app = hops
+    app.tree.selection_set(())
+    app._on_hop_menu_key()
+    assert app.menus == []

@@ -614,7 +614,11 @@ class App:
         self.tree.bind("<ButtonRelease-1>", self._on_user_select)
         self.tree.bind("<KeyRelease-Up>", self._on_user_select)
         self.tree.bind("<KeyRelease-Down>", self._on_user_select)
-        self.tree.bind("<Button-3>", self._on_hop_menu)
+        # Details and Copy, by the right button (Button-2 on a Mac) and, as
+        # they had no keyboard path, by the Menu key, Shift+F10 and Return.
+        bind_context_menu(self.tree, self._on_hop_menu, self._on_hop_menu_key)
+        for key in ("<Return>", "<KP_Enter>"):
+            self.tree.bind(key, self._on_hop_menu_key)
         vsb = ttk.Scrollbar(table_card, orient="vertical", command=self.tree.yview,
                             style="Card.Vertical.TScrollbar")
         self.tree.configure(yscrollcommand=vsb.set)
@@ -1227,6 +1231,21 @@ class App:
             return
         self.tree.selection_set(iid)
         self._on_user_select(event)
+        self._hop_menu(iid, event.x_root, event.y_root)
+
+    def _on_hop_menu_key(self, _event=None) -> None:
+        """From the keyboard: the selected hop's menu, under its row."""
+        tree = self.tree
+        sel = tree.selection()
+        if not sel:
+            return
+        self._on_user_select(None)
+        tree.see(sel[0])
+        box = tree.bbox(sel[0])             # empty until the row has been drawn
+        x, y = (box[0] + self.s(24), box[1] + box[3]) if box else (self.s(24), self.s(24))
+        self._hop_menu(sel[0], tree.winfo_rootx() + x, tree.winfo_rooty() + y)
+
+    def _hop_menu(self, iid: str, x: int, y: int) -> None:
         vals = self.tree.item(iid, "values")
         ip = str(vals[1]) if len(vals) > 1 else ""
         host = str(vals[2]) if len(vals) > 2 else ""
@@ -1240,7 +1259,7 @@ class App:
         if host and host not in ("", "(resolving…)"):
             m.add_command(label=f"Copy hostname   {host}", command=lambda: self._clip(host))
         m.add_command(label="Copy row", command=lambda: self._clip("\t".join(str(v) for v in vals)))
-        self._popup(m, event.x_root, event.y_root)
+        self._popup(m, x, y)
 
     # --- the Events list: reading one in full, and Copy ---------------------------
     def _selected_events(self) -> list:
