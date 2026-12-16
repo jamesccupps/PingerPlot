@@ -189,7 +189,7 @@ def test_tcp_round_treats_a_refused_port_as_reached(monkeypatch):
     res = tcpudp.probe_path("127.0.0.1", [1], timeout_ms=4000, mode="tcp",
                             port=port, local_ip="127.0.0.1")
     assert res[1].reached and res[1].address == "127.0.0.1"
-    assert res[1].status == icmp.IP_SUCCESS
+    assert res[1].status == icmp.TCP_REFUSED and res[1].rtt_ms is None
 
 
 def test_tcp_parallel_round_runs_when_a_capture_socket_is_available(capture, monkeypatch):
@@ -251,8 +251,9 @@ def test_a_refusing_destination_is_not_a_timeout(capture, monkeypatch):
     port = closed_tcp_port()
     res = tcpudp.probe_path("127.0.0.1", [1], timeout_ms=4000, mode="tcp",
                             port=port, local_ip="127.0.0.1")
-    assert res[1].status == icmp.IP_SUCCESS
+    assert res[1].status == icmp.TCP_REFUSED, "a refusal is neither a timeout nor a connection"
     assert res[1].reached, "a refusal means the destination answered"
+    assert res[1].rtt_ms is None, "and the ~2 s Windows takes to report it is not a round trip"
 
 
 def test_probe_path_falls_back_to_serial_without_a_capture_socket(monkeypatch):

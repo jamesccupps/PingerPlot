@@ -85,10 +85,16 @@ def test_helpers_return_sane_types():
 
 def test_tcp_reach_always_returns_a_definite_result():
     import errno
-    # clean errors (connected / refused = port closed) -> the host answered
-    for e in (0, errno.ECONNREFUSED, 10061):
-        r = tcpudp._tcp_reach(e, 5.0, TARGET)
-        assert r.reached and r.status == tcpudp.IP_SUCCESS
+    # connected -> reached, timed
+    r = tcpudp._tcp_reach(0, 5.0, TARGET)
+    assert r.reached and r.status == tcpudp.IP_SUCCESS and r.rtt_ms == 5.0
+    # refused = port closed -> the host answered, but that is not a round
+    # trip: Windows reports it about 2 s late, and as a connection it read
+    # as 0% loss and 2,030 ms
+    for e in (errno.ECONNREFUSED, 10061):
+        r = tcpudp._tcp_reach(e, 2030.0, TARGET)
+        assert r.reached and r.address == TARGET
+        assert r.status == tcpudp.TCP_REFUSED and r.rtt_ms is None
     # anything else -> a definite timeout result, never a silently dropped ttl
     for e in (10065, 10051, 10060):   # host unreach, net unreach, timed out
         r = tcpudp._tcp_reach(e, 5.0, TARGET)

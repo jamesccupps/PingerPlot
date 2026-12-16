@@ -39,6 +39,9 @@ IP_TTL_EXPIRED_REASSEM = 11014
 # not an address this machine holds. Worth naming, because "status 1214" tells
 # an operator nothing and the cause is a one-line fix.
 ERROR_INVALID_NETNAME = 1214
+# A TCP probe the destination refused: the host answered, its port is closed.
+# Winsock's own number for it (WSAECONNREFUSED), which no IP_STATUS code uses.
+TCP_REFUSED = 10061
 
 _STATUS_TEXT = {
     IP_SUCCESS: "ok",
@@ -55,6 +58,7 @@ _STATUS_TEXT = {
     IP_TTL_EXPIRED_TRANSIT: "ttl expired (hop)",
     IP_TTL_EXPIRED_REASSEM: "ttl expired (reassembly)",
     ERROR_INVALID_NETNAME: "source address is not on this machine",
+    TCP_REFUSED: "port closed (connection refused)",
 }
 
 

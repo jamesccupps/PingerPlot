@@ -215,7 +215,7 @@ is why it needs no administrator rights. The others:
 | Mode | Needs admin? | Use it for |
 |---|---|---|
 | **ICMP** | No | The default. Full traceroute and monitoring. |
-| **TCP, destination only** | No | "Is this service up, and how fast?": a TCP handshake to a port (443, 3389, a device's web page). No per-hop trace. |
+| **TCP, destination only** | No | "Is this service up, and how fast?": a TCP handshake to a port (443, 3389, a device's web page). No per-hop trace. A port that refuses the connection is a failed check from a host that answers: it counts as loss, and Events and the alert say the port is closed. |
 | **TCP / UDP, full traceroute** | **Yes** | A per-hop trace where ICMP is blocked or deprioritized. Probes go out on a normal socket with `IP_TTL`; routers' "TTL exceeded" replies are captured on a raw `SIO_RCVALL` socket, which needs elevation: **⋯ → Restart as administrator** (also in the tray menu, Settings, and on a target that needs it). Windows asks first, naming the publisher; your targets carry on. |
 
 Without admin, a full TCP/UDP traceroute is refused with a message rather than showing misleading all-timeout hops.
@@ -226,7 +226,12 @@ An *open* UDP port stays silent and reads as a timeout, so prefer TCP for a defi
 > retransmitting the SYN first, about 2 s. Below that a *closed* port is indistinguishable from an unreachable
 > host, which is the wrong answer in the commonest case of all ("the service is down but the box is fine"). TCP
 > mode therefore waits at least 3000 ms and says so in Events. `TCP_MAXRT` doesn't help: it replaces
-> `WSAECONNREFUSED` with `WSAETIMEDOUT` and destroys the very distinction the probe exists to draw.
+> `WSAECONNREFUSED` with `WSAETIMEDOUT` and destroys the very distinction the probe exists to draw. Those 2 s are
+> Windows' delay, not a round trip, so a refusal has no latency: it's a lost probe marked "port closed".
+>
+> **Loss can read as latency in TCP mode.** Windows resends a lost SYN after about a second on the same
+> connection, and a handshake that completes on the second try is timed from the first. Path loss therefore shows
+> up as samples of about 1,000 ms more than as lost probes. ICMP mode counts it as loss.
 
 **ICMP for watching, TCP for checking.** For a target you leave running, use ICMP:
 

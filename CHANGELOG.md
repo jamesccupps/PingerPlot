@@ -37,6 +37,13 @@ outages, which the tests never had, and these are what it found.
   TCP and UDP modes a firewall refusing to forward showed at every deeper hop
   with 0% loss. The reply is now a lost probe, and Events names the router
   that sent it.
+- **In TCP mode a closed port read as "reached, 2,030 ms".** The 2 seconds are
+  how long Windows takes to report a refused connection, and were recorded as
+  a round trip: "the service is down, the box is fine" showed 0% loss, a
+  2-second latency and a latency alert. A refusal is now a failed check from a
+  host that answers: a lost probe, a line in Events when the port closes and
+  when it opens again, and "port 443 is closed" in the loss alert. A port
+  that is closed from the start alerts too.
 - **A dead destination looked healthy in the window.** A target that never
   answers got a green card and "Destination: 0% loss", both taken from the
   last router that did answer. It now has a gray ring, "No reply from the

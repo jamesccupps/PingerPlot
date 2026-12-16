@@ -1,5 +1,6 @@
 """The engine on a simulated path: what it reports when a destination gets
 lossy, goes down, comes back, or really does move. See sim_network.py."""
+from pingerplot import icmp
 from sim_network import TARGET, Sim, SimPath, router, timeout
 
 
@@ -270,3 +271,46 @@ def test_a_trace_ends_at_a_router_that_reports_unreachable():
     assert [h.address for h in hops] == [router(1), router(2), router(3)]
     assert sim.events("warn") == [f"{router(3)} reports that {TARGET} can't be reached (host unreachable)"]
     assert max(path.sent) == 4, "the trace stopped at the first unreachable"
+
+
+def _refusing(path):
+    """The destination answers, and refuses the TCP connection: port closed."""
+    real = path.probe
+
+    def probe(ttl):
+        r = real(ttl)
+        return icmp.PingResult(icmp.TCP_REFUSED, None, path.target, True) if r.reached else r
+    path.probe = probe
+    return real
+
+
+def test_a_closed_port_is_a_failed_check_from_a_host_that_answers():
+    # "The service is down, the box is fine" read as 0% loss and 2,030 ms:
+    # the time Windows takes to report the refusal, recorded as a round trip.
+    path = SimPath(4)
+    sim = Sim(path, packet_type="tcp", port=443, alert_loss_pct=20.0, alert_window=20).rounds(30)
+    real = _refusing(path)
+    path.attach(sim.m)
+    sim.rounds(6)
+    hops, *_ = sim.m.snapshot()
+    assert hops[3].address == TARGET, "the host still answers: its row keeps its address"
+    assert hops[3].current is None and hops[3].worst == 20.0, "no 2-second 'latency' in the numbers"
+    assert sim.route_len == 4 and sim.events("route") == []
+    assert sim.events("warn") == [f"Port 443 on {TARGET} is closed: the host answers and refuses the connection"]
+    (alert,) = sim.events("alert")
+    assert "packet loss over last 20 probes (port 443 is closed: the host refuses the connection)" in alert
+    path.probe = real
+    path.attach(sim.m)
+    sim.rounds(3)
+    assert sim.events("info") == [f"Port 443 on {TARGET} accepts connections again"]
+
+
+def test_a_port_closed_from_the_start_still_alerts():
+    # It has never completed a connection, but the host answers every probe:
+    # that is not a target that ignores us.
+    path = SimPath(1)
+    _refusing(path)
+    sim = Sim(path, packet_type="tcp", port=443, final_hop_only=True,
+              alert_loss_pct=20.0, alert_window=20).rounds(25)
+    assert sim.m.reached_target and sim.alerting()
+    assert len(sim.events("warn")) == 1

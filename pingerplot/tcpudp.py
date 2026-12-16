@@ -44,6 +44,7 @@ from .icmp import (
     IP_REQ_TIMED_OUT,
     IP_SUCCESS,
     IP_TTL_EXPIRED_TRANSIT,
+    TCP_REFUSED,
     PingResult,
 )
 
@@ -95,9 +96,18 @@ def _tcp_reach(err: int, rtt: float, dest_ip: str) -> PingResult:
     """Classify a TCP probe socket's SO_ERROR. A clean result (connected, or
     refused = port closed) proves the destination answered; anything else is no
     usable reply. Always returns a definite result, so a probed TTL is never
-    silently dropped from a round (the bug this replaces)."""
-    if err in _CLEAN_REACH_ERRORS:
+    silently dropped from a round (the bug this replaces).
+
+    A refusal reached the destination but is not a round trip: Windows hands
+    the socket the RST only after it has finished resending the SYN, about
+    2 s (see monitor.TCP_REFUSAL_FLOOR_MS). Reported as a connection with
+    that time, "the service is down, the box is fine" read as 0% loss and a
+    2,030 ms latency. It is its own status with no time: the host answered,
+    the check failed."""
+    if err == 0:
         return PingResult(IP_SUCCESS, rtt, dest_ip, True)
+    if err in _CLEAN_REACH_ERRORS:
+        return PingResult(TCP_REFUSED, None, dest_ip, True)
     return PingResult(IP_REQ_TIMED_OUT, None, None, False)
 
 

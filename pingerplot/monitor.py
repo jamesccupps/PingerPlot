@@ -331,6 +331,7 @@ class Monitor:
         self._told_unreachable: Optional[str] = None   # the router last named as reporting "unreachable"
         self._dns_absent_since: Optional[float] = None  # when a lookup first left out the address probed
         self._dns_stay_told = False
+        self._port_closed = False   # the destination's last answer was a refused TCP connection
 
         self._lock = threading.RLock()
         self._thread: Optional[threading.Thread] = None
@@ -464,6 +465,7 @@ class Monitor:
             self._dns_failing = False
             self._dns_absent_since = None
             self._dns_stay_told = False
+            self._port_closed = False
             self._events.clear()
             self._active_alerts.clear()
             self._alert_clean.clear()
@@ -1113,6 +1115,7 @@ class Monitor:
         old, new = self.target_ip, addrs[0]
         self._dns_absent_since = None
         self._dns_stay_told = False
+        self._port_closed = False
         self._log_event("route", f"{self.target_input} now resolves to {', '.join(addrs)} "
                                  f"(was {old}); following it to {new}")
         # A run per destination, so every run in the history has one address.
@@ -1216,7 +1219,13 @@ class Monitor:
             if gen != self._generation:
                 return
             hop = self._ensure_hop(ttl)
-            hop.record(r.rtt_ms, r.address, r.status)
+            # The hop's own responder: a router answering "TTL exceeded", or
+            # the destination (which may have refused a TCP connection: no
+            # round trip, but it answered). Not a router reporting the
+            # destination unreachable, which isn't this hop's router.
+            hop.record(r.rtt_ms, r.address if (r.responded or r.reached) else None, r.status)
+            if r.reached:
+                hop.answered = True
             self.data_version += 1
             handle = self._rec_runs.get(gen)
         if self.recorder is not None:
@@ -1320,6 +1329,7 @@ class Monitor:
         if self.final_hop_only:
             r = self._do_probe(1, ip_ttl=FINAL_HOP_TTL)
             self._apply_probe(1, r, gen)
+            self._note_port(r)
             return 1
 
         results = self._gather_range(1, route_len, gen)
@@ -1340,6 +1350,7 @@ class Monitor:
                      for ttl in range(1, route_len + 1)}):
                 self._log_event("route" if change.kind == "reroute" else "info", change.text)
             self._note_unreachable(results.get(route_len))
+            self._note_port(results.get(route_len))
 
         if min_reached is not None:
             self._found()
@@ -1388,6 +1399,20 @@ class Monitor:
         self._search_at = UNREACHED_BEFORE_GROW
         self._router_seen = False
         self._told_unreachable = None
+
+    def _note_port(self, r: Optional[icmp.PingResult]) -> None:
+        """Say when the destination starts refusing TCP connections, and when
+        it accepts them again. A refused probe counts as lost (the check
+        failed), and this is what tells it from a host that doesn't answer."""
+        if r is None or not r.reached:
+            return
+        closed = r.status == icmp.TCP_REFUSED
+        if closed and not self._port_closed:
+            self._log_event("warn", f"Port {self.port} on {self.target_input} is closed: "
+                                    "the host answers and refuses the connection")
+        elif self._port_closed and not closed:
+            self._log_event("info", f"Port {self.port} on {self.target_input} accepts connections again")
+        self._port_closed = closed
 
     @staticmethod
     def _unreachable(r: Optional[icmp.PingResult]) -> bool:
@@ -1535,6 +1560,7 @@ class Monitor:
             r_loss, r_avg, r_jitter = dest.recent_stats(self.alert_window)
             ttl = dest.ttl
             name = dest.hostname or dest.address or "?"
+            refused = dest.last_status == icmp.TCP_REFUSED
 
         # Alerts are keyed by TTL, and only the destination's TTL is ever
         # evaluated. A reroute that changes the path length moves the
@@ -1552,7 +1578,8 @@ class Monitor:
         self._set_alert(
             (ttl, "loss"),
             loss_active,
-            f"Hop {ttl} ({name}): {r_loss:.0f}% packet loss over last {self.alert_window} probes",
+            f"Hop {ttl} ({name}): {r_loss:.0f}% packet loss over last {self.alert_window} probes"
+            + (f" (port {self.port} is closed: the host refuses the connection)" if refused else ""),
         )
 
         lat_active = self.alert_latency_ms > 0 and r_avg is not None and r_avg >= self.alert_latency_ms
