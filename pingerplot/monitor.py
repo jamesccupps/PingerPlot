@@ -965,7 +965,7 @@ class Monitor:
                 t0 = time.perf_counter()
                 if self.paused:
                     self._set_status(f"Paused - {self.target_input} [{self.target_ip}] "
-                                     f"({len(self._hops)} hops, history kept)", gen)
+                                     f"({len(self._hops)} hops, numbers kept)", gen)
                     self._notify()
                     self._interruptible_sleep(self.interval, gen)
                     continue

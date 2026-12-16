@@ -315,7 +315,9 @@ class SettingsPage(ScrollFrame):
 
 class EditTargetDialog(tk.Toplevel):
     """A running (or stopped) target's own settings. Applying restarts it with
-    them; its history starts again, as a restart always has."""
+    them: its hops, graph and events start over, as a restart always has, and
+    what it recorded stays in History. "Its history starts again" read as
+    the recorded History being lost."""
 
     def __init__(self, app, name: str) -> None:
         super().__init__(app.root)
@@ -336,8 +338,9 @@ class EditTargetDialog(tk.Toplevel):
         ttk.Button(foot, text="Cancel", command=self.destroy).pack(side="right")
         ttk.Button(foot, text="Apply and restart", style="Accent.TButton",
                    command=self.apply).pack(side="right", padx=(0, S(8)))
-        ttk.Label(foot, text="Applying restarts the target: its history starts again.",
-                  style="Muted.TLabel").pack(side="left")
+        ttk.Label(foot, text="Applying restarts the target: its hops, graph and events start over. "
+                             "What it has recorded stays in History.",
+                  style="Muted.TLabel", wraplength=S(400), justify="left").pack(side="left")
 
         scroll = ScrollFrame(self, look)
         scroll.pack(side="top", fill="both", expand=True)

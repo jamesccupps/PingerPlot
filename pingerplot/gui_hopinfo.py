@@ -40,14 +40,14 @@ def facts(address: Optional[str], hostname: Optional[str], where: Where) -> List
     """Every known fact about the router, as (label, value) rows. ``where``
     is its location (locating.Locator.where)."""
     rows: List[Tuple[str, str]] = [("Address", address or "no reply")]
-    rows.append(("Name", hostname or ("looking it up…" if hostname is None and address else "none")))
+    rows.append(("Hostname", hostname or ("looking it up…" if hostname is None and address else "none")))
     hint, info = where.place, where.info
     if hint is not None:
-        rows.append(("Where, from its name", f"{hint}  (the \"{hint.clue}\" in its name)"))
+        rows.append(("Location, from its hostname", f"{hint}  (the \"{hint.clue}\" in its hostname)"))
         if where.name_why:
             rows.append(("", f"{where.name_why} The tables and the map leave it out."))
     if info is not None:
-        rows.append(("Where, from the IP database", info.place() or "not known"))
+        rows.append(("Location, from the IP database", info.place() or "not known"))
         if where.why:
             rows.append(("", f"{where.why} The tables and the map leave it out."))
         if hint is not None and not where.name_why and _disagree(hint, info):
@@ -56,7 +56,7 @@ def facts(address: Optional[str], hostname: Optional[str], where: Where) -> List
         if info.org and info.org != info.isp:
             rows.append(("Block assigned to", info.org))
     elif address:
-        rows.append(("Where, from the IP database",
+        rows.append(("Location, from the IP database",
                      "not looked up (a private address, or lookups are off or pending)"))
     return rows
 
@@ -89,7 +89,7 @@ class HopDetails(tk.Toplevel):
 
         ttk.Label(body, text="Routers at this hop in the last 24 hours", style="Strong.TLabel").pack(
             anchor="w", pady=(S(16), S(4)))
-        cols = (("router", "Router", 140), ("where", "Where", 130), ("share", "Answered", 70),
+        cols = (("router", "Address", 140), ("where", "Location", 130), ("share", "Answered", 70),
                 ("avg", "Avg", 50), ("worst", "Worst", 55))
         tree = ttk.Treeview(body, columns=[c[0] for c in cols], show="headings", height=6)
         for key, title, width in cols:

@@ -277,8 +277,8 @@ class HistoryPage(ttk.Frame):
 
     def _build_hops(self, host):
         card, self.hops_tree = self._table(host, (
-            ("router", "Router", 130, False, "w"), ("name", "Name", 220, True, "w"),
-            ("where", "Where", 130, True, "w"), ("net", "Network", 170, True, "w"),
+            ("router", "Address", 130, False, "w"), ("name", "Hostname", 220, True, "w"),
+            ("where", "Location", 130, True, "w"), ("net", "Network", 170, True, "w"),
             ("share", "Answered", 80, False, "e"),
             ("loss", "Loss", 60, False, "e"), ("avg", "Avg", 60, False, "e"),
             ("min", "Best", 60, False, "e"), ("max", "Worst", 60, False, "e"),

@@ -664,7 +664,7 @@ class App:
         self.trouble_label.pack(side="top", anchor="w")
         tcard = self._card(box)
         tcard.pack(side="top", fill="x", pady=(S(4), 0))
-        cols = (("place", "Place", 240, True), ("hops", "Hops", 120, False),
+        cols = (("place", "Location", 240, True), ("hops", "Hops", 120, False),
                 ("delay", "Delay added", 110, False), ("loss", "Loss starting here", 150, False))
         self.trouble_tree = ttk.Treeview(tcard, columns=[c[0] for c in cols], show="headings", height=4)
         for key, title, width, stretch in cols:

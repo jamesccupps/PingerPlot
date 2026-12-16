@@ -17,7 +17,7 @@ from pingerplot.monitor import Monitor
 from test_background import FakeMonitor, FakeTray, _add
 
 MONITORING = "Monitoring example.net [192.0.2.1] via ICMP - 4 hops"
-PAUSED = "Paused - example.net [192.0.2.1] (4 hops, history kept)"
+PAUSED = "Paused - example.net [192.0.2.1] (4 hops, numbers kept)"
 
 
 def _mon(running, paused=False):

@@ -34,9 +34,9 @@ def test_the_name_beats_the_ip_database_in_a_table():
 def test_details_show_both_witnesses_and_their_disagreement():
     rows = dict(gui_hopinfo.facts(PUBLIC, CHICAGO_NAME,
                                   Locator(_geo(**{PUBLIC: DENVER})).where(PUBLIC, CHICAGO_NAME)))
-    assert rows["Where, from its name"].startswith("Chicago, US")
-    assert "chcgil09" in rows["Where, from its name"]
-    assert rows["Where, from the IP database"] == "Denver, Colorado, United States"
+    assert rows["Location, from its hostname"].startswith("Chicago, US")
+    assert "chcgil09" in rows["Location, from its hostname"]
+    assert rows["Location, from the IP database"] == "Denver, Colorado, United States"
     assert "disagree" in rows[""]
     assert rows["Network"] == "AS64500 Example ISP"
     assert rows["Block assigned to"] == "Example Transit"
@@ -47,7 +47,7 @@ def test_details_say_why_the_databases_answer_is_left_out():
     new_york = Anchor(40.71, -74.01, 9.0, "New York", "cr1.nyc1.example.net")
     where = Locator(_geo(**{PUBLIC: DENVER}), [new_york]).where(PUBLIC, "dns.example.net", 10.0)
     rows = gui_hopinfo.facts(PUBLIC, "dns.example.net", where)
-    assert ("Where, from the IP database", "Denver, Colorado, United States") in rows
+    assert ("Location, from the IP database", "Denver, Colorado, United States") in rows
     (why,) = [v for k, v in rows if v.startswith("Not possible")]
     assert why.endswith("The tables and the map leave it out.")
 
@@ -62,11 +62,11 @@ def test_details_say_why_the_names_place_is_left_out():
     where = Locator(_geo(**{PUBLIC: portland}), [boston]).where(PUBLIC, "sto1.dc.example.net", 1.0)
     rows = gui_hopinfo.facts(PUBLIC, "sto1.dc.example.net", where)
     labels = [k for k, _v in rows]
-    assert rows[labels.index("Where, from its name")][1].startswith("Stockholm, SE")
-    why = rows[labels.index("Where, from its name") + 1]
+    assert rows[labels.index("Location, from its hostname")][1].startswith("Stockholm, SE")
+    why = rows[labels.index("Location, from its hostname") + 1]
     assert why[0] == "" and why[1].startswith("Not possible: it answers in 1 ms")
     assert why[1].endswith("The tables and the map leave it out.")
-    assert ("Where, from the IP database", "Portland, Maine, United States") in rows
+    assert ("Location, from the IP database", "Portland, Maine, United States") in rows
     assert not any("disagree" in v for _k, v in rows)
     assert where.text == "Portland, US"
 
@@ -83,8 +83,8 @@ def test_one_metro_under_two_names_is_no_disagreement():
 
 def test_details_for_a_router_not_yet_looked_up():
     rows = dict(gui_hopinfo.facts(PUBLIC, None, Locator(_geo()).where(PUBLIC, None)))
-    assert rows["Name"] == "looking it up…"
-    assert "not looked up" in rows["Where, from the IP database"]
+    assert rows["Hostname"] == "looking it up…"
+    assert "not looked up" in rows["Location, from the IP database"]
 
 
 # --- in the window ----------------------------------------------------------------
