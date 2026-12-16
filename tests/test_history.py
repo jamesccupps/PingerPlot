@@ -833,3 +833,267 @@ def test_the_reason_is_given_in_words():
     assert why(sqlite3.OperationalError("database or disk is full")).startswith("the disk is full")
     assert why(sqlite3.OperationalError("disk I/O error")).startswith("the disk reported an error")
     assert why(sqlite3.OperationalError("something else")) == "something else"
+
+
+# --- what a failed write must not cost (2026-12 review, B7) ---------------------
+
+def _fail_commits(monkeypatch, times=1):
+    """Make the recorder's next ``times`` commits fail as a full disk does.
+    Returns the list that counts them down (append to it to fail more)."""
+    left = [1] * times
+    in_batch = []
+
+    def fault(sql):
+        if sql.startswith("BEGIN"):          # the hourly clean-up's are plain BEGINs
+            in_batch[:] = [sql == "BEGIN IMMEDIATE"]
+        elif left and sql == "COMMIT" and in_batch == [True]:
+            left.pop()
+            raise sqlite3.OperationalError("database or disk is full")
+    _faulty(monkeypatch, fault)
+    return left
+
+
+def test_nothing_is_lost_while_the_other_program_holds_the_file(tmp_path, monkeypatch):
+    """Locked for longer than a statement waits. The batch was dropped: a
+    target started meanwhile lost its run row, and with it every later
+    probe of the run, under "History recording has recovered." """
+    monkeypatch.setattr(history, "_BUSY_S", 0.2)
+    monkeypatch.setattr(history, "_RETRY_S", 0.05)
+    rec = _rec(tmp_path)
+    old = rec.begin_run("already-running", "icmp", None, {})
+    assert rec.flush()
+    other = _db(tmp_path)
+    other.execute("BEGIN IMMEDIATE")         # the other program, busy for a while
+    new = rec.begin_run("started-meanwhile", "tcp", 443, {"interval": 1.0})
+    rec.set_target_ip(new, DEST)
+    rec.route(new, T0 + 5, [[ROUTER], [DEST]])
+    rec.probe(old, T0 + 6, 0, 1, ROUTER, 5.0, 0)
+    rec.event(old, T0 + 6, "alert", "measured while it was locked")
+    assert _until(lambda: "can't be written just now" in rec.problem), rec.problem
+    assert "locked" in rec.problem
+    time.sleep(0.6)                          # a few more tries, all refused
+    other.execute("ROLLBACK")
+    other.close()
+    for i in range(5):
+        rec.probe(old, T0 + 10 + i, i, 1, ROUTER, 5.0, 0)
+        rec.probe(new, T0 + 10 + i, i, 1, ROUTER, 5.0, 0)
+    rec.event(new, T0 + 10, "alert", "50% loss")
+    assert _said(rec, "recovered"), rec.problem
+    rec.end_run(old)
+    rec.end_run(new)
+    rec.close()
+    r = Reader(tmp_path)
+    (run,) = r.runs("started-meanwhile")
+    assert (run["mode"], run["port"], run["target_ip"], run["started"]) == ("tcp", 443, DEST, T0)
+    assert run["options"] == '{"interval": 1.0}' and run["ended"] is not None
+    assert len(r.probes("started-meanwhile", T0, T0 + 60)) == 5
+    assert [e["text"] for e in r.events(target="started-meanwhile")] == ["50% loss"]
+    (seg,) = r.segments("started-meanwhile")
+    assert seg["start"] == T0 + 5, "on the route it took while the file was locked"
+    assert len(r.probes("already-running", T0, T0 + 60)) == 6
+    assert [e["text"] for e in r.events(target="already-running")] == ["measured while it was locked"]
+    r.close()
+
+
+def test_the_writer_stops_when_asked_even_if_the_file_is_locked(tmp_path, monkeypatch):
+    monkeypatch.setattr(history, "_BUSY_S", 0.2)
+    rec = _rec(tmp_path)
+    assert rec.flush()
+    other = _db(tmp_path)
+    other.execute("BEGIN IMMEDIATE")
+    rec.event(None, T0, "info", "x")
+    rec.close(timeout=5)
+    alive = rec._thread.is_alive()
+    other.execute("ROLLBACK")
+    other.close()
+    assert not alive
+
+
+def test_a_finished_minute_survives_a_failed_write(tmp_path, monkeypatch):
+    """The minute's summary was taken out of memory before the transaction
+    that wrote it was committed, so a failed commit lost it for good."""
+    _fail_commits(monkeypatch)
+    clock = Clock()
+    rec = _rec(tmp_path, clock)
+    run = rec.begin_run("t", "icmp", None, {})
+    for i in range(0, 60, 10):
+        rec.probe(run, T0 + i, i, 1, ROUTER, 5.0, 0)
+    clock.t = T0 + 61                        # the minute is over: the next write flushes it
+    rec._q.put(("event", None, T0 + 61, "info", "x"))    # (not rec.event: the clock is the test's)
+    assert rec.flush() and rec.flush()       # the first fails, the second is written
+    assert "recovered" in rec.problem
+    (row,) = Reader(tmp_path).minutes("t", T0, T0 + 59)
+    assert (row["sent"], row["recv"], row["rtt_sum"]) == (6, 6, 30.0)
+    rec.end_run(run)
+    rec.close()
+
+
+def test_probes_of_a_failed_batch_still_count_in_their_minute(tmp_path, monkeypatch):
+    left = _fail_commits(monkeypatch, 0)
+    clock = Clock()
+    rec = _rec(tmp_path, clock)
+    run = rec.begin_run("t", "icmp", None, {})
+    rec.probe(run, T0 + 1, 1, 1, ROUTER, 5.0, 0)
+    assert rec.flush()
+    left.append(1)
+    rec.probe(run, T0 + 2, 2, 1, ROUTER, 7.0, 0)         # this batch fails
+    assert rec.flush() and rec.flush()
+    rec.probe(run, T0 + 3, 3, 1, ROUTER, 6.0, 0)
+    rec.end_run(run)
+    rec.close()
+    r = Reader(tmp_path)
+    assert [p["t"] for p in r.probes("t", T0, T0 + 60)] == [T0 + 1, T0 + 3], "its probe row is lost"
+    (row,) = r.minutes("t", T0, T0 + 59)
+    assert (row["sent"], row["rtt_sum"], row["jit_sum"]) == (3, 18.0, 3.0), "its minute is whole"
+    r.close()
+
+
+def test_a_run_that_ended_in_a_failed_batch_is_ended_once_writing_works(tmp_path, monkeypatch):
+    left = _fail_commits(monkeypatch, 0)
+    clock = Clock()
+    rec = _rec(tmp_path, clock)
+    run = rec.begin_run("t", "icmp", None, {})
+    rec.route(run, T0, [[ROUTER], [DEST]])
+    rec.probe(run, T0 + 1, 1, 2, DEST, 5.0, 0)
+    assert rec.flush()
+    left.append(1)
+    clock.t = T0 + 30
+    rec.end_run(run)                         # this batch fails; nothing follows it
+    db = _db(tmp_path)
+
+    def ended():
+        return db.execute("SELECT ended FROM runs").fetchone()[0]
+    assert _until(lambda: ended() is not None, 5), "the writer tries again by itself"
+    assert ended() == T0 + 30
+    assert db.execute("SELECT end FROM segments").fetchone()[0] == T0 + 30
+    assert db.execute("SELECT sent FROM minutes").fetchone()[0] == 1, "its last minute with it"
+    db.close()
+    rec.close()
+
+
+def test_a_route_change_in_a_failed_batch_is_recorded(tmp_path, monkeypatch):
+    left = _fail_commits(monkeypatch, 0)
+    rec = _rec(tmp_path)
+    run = rec.begin_run("t", "icmp", None, {})
+    rec.route(run, T0, [[ROUTER], [DEST]])
+    assert rec.flush()
+    left.append(1)
+    rec.route(run, T0 + 420, [["198.51.100.7"], [DEST]])
+    rec.name("198.51.100.7", "ae7.cr1.example.net")
+    assert rec.flush() and rec.flush()
+    rec._clock.t = T0 + 540
+    rec.end_run(run)
+    rec.close()
+    db = _db(tmp_path)
+    spans = db.execute("SELECT start - ?, end - ? FROM segments ORDER BY start", (T0, T0)).fetchall()
+    name = db.execute("SELECT name FROM addrs WHERE addr = '198.51.100.7'").fetchone()
+    db.close()
+    assert spans == [(0.0, 420.0), (420.0, 540.0)]
+    assert name == ("ae7.cr1.example.net",), "the router's name too"
+
+
+def test_targets_running_when_the_file_opens_at_last_are_recorded(tmp_path, monkeypatch):
+    """The file can't be opened at start (here: a full disk). Targets start,
+    one stops again, one changes route. When the file can be opened, the
+    ones still running are recorded, as what they are by then."""
+    monkeypatch.setattr(history, "_REOPEN_S", (0.05, 0.05))
+    full = [True]
+
+    def fault(sql):
+        if full and sql.startswith("INSERT"):
+            raise sqlite3.OperationalError("database or disk is full")
+    _faulty(monkeypatch, fault)
+    rec = _rec(tmp_path)
+    assert _said(rec, "the disk is full"), rec.problem
+    gone = rec.begin_run("stopped-again", "icmp", None, {})
+    stays = rec.begin_run("still-running", "icmp", None, {})
+    rec.set_target_ip(stays, DEST)
+    rec.route(stays, T0 + 1, [[ROUTER], [DEST]])
+    rec.route(stays, T0 + 2, [["198.51.100.7"], [DEST]])
+    rec.probe(stays, T0 + 3, 1, 2, DEST, 5.0, 0)         # not recorded: recording is off
+    rec.end_run(gone)
+    assert rec.flush(timeout=5)
+    full.clear()
+    assert _said(rec, "on again"), rec.problem
+    rec.probe(stays, T0 + 10, 2, 2, DEST, 5.0, 0)
+    rec.end_run(stays)
+    rec.close()
+    r = Reader(tmp_path)
+    (run,) = r.runs()
+    assert (run["target"], run["target_ip"], run["started"]) == ("still-running", DEST, T0)
+    assert [p["t"] for p in r.probes("still-running", T0, T0 + 60)] == [T0 + 10]
+    (route,) = r.routes("still-running")
+    assert route["hops"] == '[["198.51.100.7"], ["203.0.113.9"]]', "the route it is on now"
+    r.close()
+
+
+def test_running_targets_carry_on_in_the_file_that_replaces_a_damaged_one(tmp_path, monkeypatch):
+    hit = []
+
+    def fault(sql):
+        if hit and sql.startswith("INSERT INTO probes"):
+            hit.clear()
+            raise sqlite3.DatabaseError("database disk image is malformed")
+    _faulty(monkeypatch, fault)
+    rec = _rec(tmp_path)
+    run = rec.begin_run("t", "icmp", None, {"interval": 2.5})
+    rec.set_target_ip(run, DEST)
+    rec.route(run, T0, [[ROUTER], [DEST]])
+    rec.probe(run, T0 + 1, 1, 2, DEST, 5.0, 0)
+    assert rec.flush()
+    hit.append(1)
+    rec.probe(run, T0 + 2, 2, 2, DEST, 5.0, 0)           # meets the damage
+    assert rec.flush()
+    assert _said(rec, "new one started"), rec.problem
+    rec.probe(run, T0 + 3, 3, 2, DEST, 5.0, 0)
+    rec.end_run(run)
+    rec.close()
+    r = Reader(tmp_path)
+    (row,) = r.runs("t")
+    assert (row["target_ip"], row["started"], row["options"]) == (DEST, T0, '{"interval": 2.5}')
+    assert [p["t"] for p in r.probes("t", T0, T0 + 60)] == [T0 + 3]
+    assert len(r.segments("t")) == 1 and r.segments("t")[0]["start"] == T0
+    r.close()
+
+
+def test_summaries_held_while_writes_fail_are_an_hour_at_most(tmp_path, monkeypatch):
+    left = _fail_commits(monkeypatch, 0)
+    clock = Clock()
+    rec = _rec(tmp_path, clock)
+    run = rec.begin_run("t", "icmp", None, {})
+    assert rec.flush()
+    for minute in range(180):                # three hours of a disk that stays full
+        left.append(1)
+        clock.t = T0 + minute * 60
+        rec.probe(run, clock.t, minute, 1, ROUTER, 5.0, 0)
+        assert rec.flush()
+    assert rec.flush()                       # and then it works
+    rec.end_run(run)
+    rec.close()
+    kept = [m["minute"] - int(T0 // 60) for m in Reader(tmp_path).minutes("t", T0, T0 + 4 * 3600)]
+    assert kept == list(range(179 - history._KEEP_MINUTES, 180))
+
+
+def test_a_run_stays_on_its_route_when_an_older_one_widens_to_match(tmp_path, monkeypatch):
+    """After a failed batch each run's route is written again. Matched from
+    the oldest stored route, a run on route 2 moved to route 1 once load
+    balancing had widened that one to share a router with it."""
+    left = _fail_commits(monkeypatch, 0)
+    other_router = "198.51.100.7"
+    rec = _rec(tmp_path)
+    first = rec.begin_run("t", "icmp", None, {})
+    rec.route(first, T0, [[ROUTER], [DEST]])                 # route 1
+    second = rec.begin_run("t", "icmp", None, {})
+    rec.route(second, T0 + 1, [[other_router], [DEST]])      # route 2
+    rec.route(first, T0 + 2, [[ROUTER, other_router], [DEST]])   # route 1 widens
+    assert rec.flush()
+    left.append(1)
+    rec.event(None, T0 + 3, "info", "this batch fails")
+    assert rec.flush() and rec.flush()
+    rec.end_run(first)
+    rec.end_run(second)
+    rec.close()
+    db = _db(tmp_path)
+    segs = db.execute("SELECT run, route, start - ? FROM segments ORDER BY run, start", (T0,)).fetchall()
+    db.close()
+    assert segs == [(1, 1, 0.0), (2, 2, 1.0)]

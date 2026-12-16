@@ -62,6 +62,10 @@ _LIMITS = {"probe_days": (1, 365), "summary_days": (1, 3650), "event_days": (1, 
 
 _BATCH = 2000             # items per transaction at most
 _BUSY_S = 10.0            # how long a statement waits for the other program's lock
+_RETRY_S = 1.0            # a batch whose transaction couldn't begin is tried again after
+_KEEP_MINUTES = 60        # minute summaries held in memory while writes fail
+_MAX_NAMES = 10_000       # router names held while the file can't be written
+_RUN_ITEMS = ("begin", "target_ip", "route", "end", "name", "clear")   # never dropped: see note()
 _REOPEN_S = (20.0, 300.0)  # a file that can't be opened is tried again: first after, at most every
 _MAINTAIN_EVERY_S = 3600  # retention and the size cap, hourly (and at open)
 NO_REPLY = 0              # addrs id for a probe nobody answered
@@ -289,6 +293,27 @@ class _Backoff:
 
     def due(self) -> bool:
         return time.monotonic() >= self.at
+
+
+class _Run:
+    """A run in progress as the writer knows it: enough to write its row
+    and its route again, in a file that hasn't got them."""
+    __slots__ = ("target", "mode", "port", "options", "started", "target_ip", "hops", "hops_t",
+                 "ended", "row", "seg", "dirty", "rerouted")
+
+    def __init__(self, target: str, mode: str, port: Optional[int], options: str,
+                 started: float) -> None:
+        self.target, self.mode, self.port = target, mode, port
+        self.options = options               # as JSON
+        self.started = started
+        self.target_ip: Optional[str] = None
+        self.hops: Optional[List[List[str]]] = None     # the route it is on, since hops_t
+        self.hops_t = 0.0
+        self.ended: Optional[float] = None   # set once it has ended, until that is on disk
+        self.row: Optional[int] = None       # its runs.id, when the file has the row
+        self.seg: Optional[Tuple[int, int]] = None      # its open segment: (rowid, route id)
+        self.dirty = True                    # the file may not match the above
+        self.rerouted = False                # ... nor the segment it is on, its route
 
 
 class _Minute:
@@ -626,10 +651,17 @@ class Recorder:
         if db is None:
             reopen.failed()
         addr_ids: Dict[str, int] = {"": NO_REPLY}
-        run_ids: Dict[int, int] = {}      # handle -> runs.id
-        open_seg: Dict[int, Tuple[int, int]] = {}   # runs.id -> (segment rowid, route id)
-        minutes: Dict[Tuple[int, int, int, int], _Minute] = {}
+        live: Dict[int, _Run] = {}         # handle -> the run, until its end is on disk
+        # (handle, minute, ttl, router). By handle and address, not their
+        # ids in the file: a row made in a transaction that failed isn't
+        # there afterwards, and its id goes to the next one made.
+        minutes: Dict[Tuple[int, int, int, str], _Minute] = {}
         last_rtt: Dict[Tuple[int, int], float] = {}
+        names: Dict[str, str] = {}         # router names not on disk yet
+        flushed: set = set()               # minutes the transaction in progress wrote
+        finished: List[int] = []           # runs whose end it wrote
+        clear_due = False                  # a Clear history not on disk yet
+        resync = False                     # what the file has of each run must be read back
         next_maint = 0.0
         write_failing = False
 
@@ -643,16 +675,148 @@ class Recorder:
                 addr_ids[addr] = aid
             return aid
 
-        def flush_minutes(before: Optional[int] = None, run: Optional[int] = None) -> None:
-            done = [k for k in minutes
-                    if (before is None or k[1] < before) and (run is None or k[0] == run)]
+        def note(item: tuple) -> None:
+            """What a run's own item (begin, address, route, end), a router
+            name or a Clear changes in what the writer knows. No file
+            involved: this also happens while it can't be written, so that
+            a target started, rerouted or stopped meanwhile is recorded as
+            that once it can."""
+            nonlocal clear_due
+            op = item[0]
+            if op == "begin":
+                _, handle, target, mode, port, options, t = item
+                if handle not in live:
+                    live[handle] = _Run(target, mode, port,
+                                        json.dumps(options, sort_keys=True, default=str), t)
+                return
+            if op == "clear":
+                clear_due = True
+                return
+            if op == "name":
+                if item[2] in names or len(names) < _MAX_NAMES:
+                    names[item[2]] = item[3]
+                return
+            run = live.get(item[1])
+            if run is None or run.ended is not None:
+                return               # its run has ended, or was never known
+            if op == "target_ip":
+                run.target_ip = item[2]
+            elif op == "route":
+                run.hops, run.hops_t = item[3], item[2]
+                run.rerouted = True
+            elif op == "end":
+                run.ended = item[2]
+            run.dirty = True
+
+        def remember(items: Iterable[tuple], count_probes: bool = False) -> None:
+            """Take in what a batch says without writing any of it."""
+            for item in items:
+                if item[0] in _RUN_ITEMS:
+                    try:
+                        note(item)
+                    except Exception:  # an item that can't even be noted is that run's loss alone
+                        pass
+                elif count_probes and item[0] == "probe":
+                    tally(item)
+
+        def write_route(run: _Run) -> None:
+            """Put the run on its route in the file: the stored route this
+            one matches (widened, if this one shows more load balancing) or
+            a new one, and a segment on it from when the run took it."""
+            hops, t = run.hops, run.hops_t
+            route_id = None
+            known = db.execute("SELECT id, hops FROM routes WHERE target=? AND dest IS ? ORDER BY id",
+                               (run.target, run.target_ip)).fetchall()
+            if run.seg is not None:
+                # The route it is on first: written again after a failed
+                # batch, the run must not move to an older route that has
+                # since widened to match.
+                known.sort(key=lambda row: row[0] != run.seg[1])
+            for rid, stored in known:
+                try:
+                    old = json.loads(stored)
+                    same = compatible(old, hops)
+                except (ValueError, TypeError):
+                    continue             # not a route as this program writes them
+                if same:
+                    route_id = rid
+                    merged = [sorted(set(a) | set(b)) for a, b in zip(old, hops)]
+                    if merged != old:    # more load balancing seen: widen it
+                        db.execute("UPDATE routes SET hops=? WHERE id=?",
+                                   (json.dumps(merged), rid))
+                    break
+            if route_id is None:
+                route_id = db.execute(
+                    "INSERT INTO routes(target, dest, hops, first) VALUES(?,?,?,?)",
+                    (run.target, run.target_ip, json.dumps(hops), t)).lastrowid
+            if run.seg is None or run.seg[1] != route_id:
+                if run.seg is not None:
+                    db.execute("UPDATE segments SET end=? WHERE rowid=?", (t, run.seg[0]))
+                seg = db.execute("INSERT INTO segments(run, route, start) VALUES(?,?,?)",
+                                 (run.row, route_id, t)).lastrowid
+                run.seg = (seg, route_id)
+
+        def settle(handle: int, run: _Run) -> None:
+            """Bring the file in line with what is known of a run: its row
+            (written now if the file doesn't have it: the run began while it
+            couldn't be written, or the file is a new one), its address, the
+            route it is on, its end."""
+            if run.row is None:
+                run.row = db.execute(
+                    "INSERT INTO runs(target, target_ip, mode, port, options, started, program) "
+                    "VALUES(?,?,?,?,?,?,?)",
+                    (run.target, run.target_ip, run.mode, run.port, run.options, run.started,
+                     self.program)).lastrowid
+                run.seg = None
+            else:
+                db.execute("UPDATE runs SET target_ip=? WHERE id=?", (run.target_ip, run.row))
+            if run.hops is not None and (run.rerouted or run.seg is None):
+                write_route(run)
+                run.rerouted = False
+            run.dirty = False
+            if run.ended is not None:
+                if run.seg is not None:
+                    db.execute("UPDATE segments SET end=? WHERE rowid=?", (run.ended, run.seg[0]))
+                    run.seg = None
+                flush_minutes(handle=handle)
+                db.execute("UPDATE runs SET ended=? WHERE id=?", (run.ended, run.row))
+                finished.append(handle)      # it leaves ``live`` once this is on disk
+
+        def verify(run: _Run) -> None:
+            """After a batch that failed: is the run's row in the file, and
+            which segment is it on there? What the failed batch wrote of
+            either is gone. (Taken on trust, a route change then opened a
+            second segment and the first was never closed.)"""
+            if run.row is None:
+                return
+            if not db.execute("SELECT 1 FROM runs WHERE id=?", (run.row,)).fetchone():
+                run.row = run.seg = None
+                return
+            seg = db.execute("SELECT rowid, route FROM segments WHERE run=? AND end IS NULL "
+                             "ORDER BY start DESC LIMIT 1", (run.row,)).fetchone()
+            run.seg = None if seg is None else (seg[0], seg[1])
+
+        def flush_minutes(before: Optional[int] = None, handle: Optional[int] = None) -> None:
+            """Write the minute summaries (those before minute ``before``,
+            those of one run). They stay in memory until the transaction is
+            committed: a minute whose write failed is written again, not
+            lost."""
             rows = []
-            for k in done:
-                m = minutes.pop(k)
-                rows.append((*k, m.sent, m.recv, m.rtt_sum, m.rtt_min, m.rtt_max, m.jit_sum, m.jit_n))
+            for key, m in minutes.items():
+                if (key in flushed or (before is not None and key[1] >= before)
+                        or (handle is not None and key[0] != handle)):
+                    continue
+                flushed.add(key)
+                run = live.get(key[0])
+                if run is None:
+                    continue
+                if run.row is None:
+                    settle(key[0], run)
+                rows.append((run.row, key[1], key[2], addr_id(key[3]), m.sent, m.recv, m.rtt_sum,
+                             m.rtt_min, m.rtt_max, m.jit_sum, m.jit_n))
             if rows and self.options["summaries"]:
-                # Upsert: a minute flushed at end_run can be continued by a
-                # late probe of the same minute; add rather than overwrite.
+                # Upsert: a minute already written (at save_now, or before a
+                # late probe of the same minute) is added to, not replaced.
                 db.executemany(
                     "INSERT INTO minutes VALUES(?,?,?,?,?,?,?,?,?,?,?) "
                     "ON CONFLICT(run, minute, ttl, addr) DO UPDATE SET "
@@ -662,87 +826,74 @@ class Recorder:
                     "rtt_max=max(coalesce(rtt_max, excluded.rtt_max), coalesce(excluded.rtt_max, rtt_max)), "
                     "jit_sum=jit_sum+excluded.jit_sum, jit_n=jit_n+excluded.jit_n", rows)
 
+        def clear() -> None:
+            # Everything goes except what keeps runs in progress recording:
+            # their run rows and the route each is on.
+            active = tuple(run.row for run in live.values()
+                           if run.row is not None and run.ended is None) or (-1,)
+            marks = ",".join("?" * len(active))
+            for table in ("probes", "minutes", "events"):
+                db.execute(f"DELETE FROM {table}")
+            db.execute(f"DELETE FROM segments WHERE end IS NOT NULL "
+                       f"OR run NOT IN ({marks})", active)
+            db.execute("DELETE FROM routes WHERE id NOT IN (SELECT route FROM segments)")
+            db.execute(f"DELETE FROM runs WHERE id NOT IN ({marks})", active)
+            minutes.clear()
+            flushed.clear()
+            last_rtt.clear()
+
         def apply(item: tuple) -> None:
             op = item[0]
-            if op == "begin":
-                _, handle, target, mode, port, options, t = item
-                cur = db.execute(
-                    "INSERT INTO runs(target, mode, port, options, started, program) "
-                    "VALUES(?,?,?,?,?,?)",
-                    (target, mode, port, json.dumps(options, sort_keys=True, default=str),
-                     t, self.program))
-                run_ids[handle] = cur.lastrowid
+            if op not in ("probe", "event"):
+                note(item)
+                if op == "clear":
+                    clear()
+                elif op != "name":           # names are written with the batch
+                    run = live.get(item[1])
+                    if run is not None and run.dirty:
+                        settle(item[1], run)
                 return
-            if item[1] is not None and item[1] not in run_ids:
-                return       # its run was never written (recording was failing)
-            run = run_ids.get(item[1])
+            handle, run = item[1], None
+            if handle is not None:
+                run = live.get(handle)
+                if run is None or run.ended is not None:
+                    return           # its run has ended, or was never known
             if op == "probe":
-                _, _, t, round_no, ttl, addr, rtt, status = item
-                aid = addr_id(addr)
-                if self.options["probes"]:
-                    db.execute("INSERT INTO probes VALUES(?,?,?,?,?,?,?)",
-                               (run, t, round_no, ttl, aid, rtt, status))
-                minute = int(t // 60)
-                m = minutes.get((run, minute, ttl, aid))
-                if m is None:
-                    m = minutes[(run, minute, ttl, aid)] = _Minute()
-                m.sent += 1
-                if rtt is not None:
-                    m.recv += 1
-                    m.rtt_sum += rtt
-                    m.rtt_min = rtt if m.rtt_min is None else min(m.rtt_min, rtt)
-                    m.rtt_max = rtt if m.rtt_max is None else max(m.rtt_max, rtt)
-                    prev = last_rtt.get((run, ttl))
-                    if prev is not None:
-                        m.jit_sum += abs(rtt - prev)
-                        m.jit_n += 1
-                    last_rtt[(run, ttl)] = rtt
-            elif op == "event":
+                tally(item)
+            if run is not None and run.row is None:
+                settle(handle, run)
+            if op == "event":
                 _, _, t, kind, text = item
-                db.execute("INSERT INTO events VALUES(?,?,?,?)", (run, t, kind, text))
-            elif op == "route":
-                _, _, t, hops = item
-                row = db.execute("SELECT target, target_ip FROM runs WHERE id=?", (run,)).fetchone()
-                if row is None:
-                    return   # its run row is gone (an edited file): nothing to attach it to
-                target, dest = row
-                route_id = None
-                for rid, stored in db.execute(
-                        "SELECT id, hops FROM routes WHERE target=? AND dest IS ? ORDER BY id",
-                        (target, dest)).fetchall():
-                    old = json.loads(stored)
-                    if compatible(old, hops):
-                        route_id = rid
-                        merged = [sorted(set(a) | set(b)) for a, b in zip(old, hops)]
-                        if merged != old:    # more load balancing seen: widen it
-                            db.execute("UPDATE routes SET hops=? WHERE id=?",
-                                       (json.dumps(merged), rid))
-                        break
-                if route_id is None:
-                    route_id = db.execute(
-                        "INSERT INTO routes(target, dest, hops, first) VALUES(?,?,?,?)",
-                        (target, dest, json.dumps(hops), t)).lastrowid
-                current = open_seg.get(run)
-                if current is None or current[1] != route_id:
-                    if current is not None:
-                        db.execute("UPDATE segments SET end=? WHERE rowid=?", (t, current[0]))
-                    seg = db.execute("INSERT INTO segments(run, route, start) VALUES(?,?,?)",
-                                     (run, route_id, t)).lastrowid
-                    open_seg[run] = (seg, route_id)
-            elif op == "name":
-                aid = addr_id(item[2])
-                db.execute("UPDATE addrs SET name=? WHERE id=?", (item[3], aid))
-            elif op == "target_ip":
-                db.execute("UPDATE runs SET target_ip=? WHERE id=?", (item[2], run))
-            elif op == "end":
-                seg = open_seg.pop(run, None)
-                if seg is not None:
-                    db.execute("UPDATE segments SET end=? WHERE rowid=?", (item[2], seg[0]))
-                flush_minutes(run=run)
-                for key in [k for k in last_rtt if k[0] == run]:
-                    del last_rtt[key]
-                del run_ids[item[1]]
-                db.execute("UPDATE runs SET ended=? WHERE id=?", (item[2], run))
+                db.execute("INSERT INTO events VALUES(?,?,?,?)",
+                           (None if run is None else run.row, t, kind, text))
+            elif self.options["probes"]:
+                _, _, t, round_no, ttl, addr, rtt, status = item
+                db.execute("INSERT INTO probes VALUES(?,?,?,?,?,?,?)",
+                           (run.row, t, round_no, ttl, addr_id(addr), rtt, status))
+
+        def tally(item: tuple) -> None:
+            """Count a probe in its minute's summary. In memory, and first:
+            the summary is then whole even if the probe's own row is lost
+            with a batch that fails."""
+            _, handle, t, _round, ttl, addr, rtt, _status = item
+            run = live.get(handle)
+            if run is None or run.ended is not None:
+                return
+            key = (handle, int(t // 60), ttl, addr or "")
+            m = minutes.get(key)
+            if m is None:
+                m = minutes[key] = _Minute()
+            m.sent += 1
+            if rtt is not None:
+                m.recv += 1
+                m.rtt_sum += rtt
+                m.rtt_min = rtt if m.rtt_min is None else min(m.rtt_min, rtt)
+                m.rtt_max = rtt if m.rtt_max is None else max(m.rtt_max, rtt)
+                prev = last_rtt.get((handle, ttl))
+                if prev is not None:
+                    m.jit_sum += abs(rtt - prev)
+                    m.jit_n += 1
+                last_rtt[(handle, ttl)] = rtt
 
         def release(items: Iterable[tuple]) -> None:
             # Nobody may be left waiting on a write that won't happen.
@@ -755,17 +906,24 @@ class Recorder:
             another copy of this program as it started (_close_abandoned
             takes every open run of the program's for one that died): open
             it again, and the segment it is on."""
-            ids = tuple(run_ids.values())
-            if not ids:
+            ours = {run.row: run for run in live.values()
+                    if run.row is not None and run.ended is None}
+            if not ours:
                 return
-            marks = ",".join("?" * len(ids))
-            for (run,) in db.execute(f"SELECT id FROM runs WHERE ended IS NOT NULL "
-                                     f"AND id IN ({marks})", ids).fetchall():
-                db.execute("UPDATE runs SET ended = NULL WHERE id = ?", (run,))
-                seg = open_seg.get(run)
+            marks = ",".join("?" * len(ours))
+            for (row,) in db.execute(f"SELECT id FROM runs WHERE ended IS NOT NULL "
+                                     f"AND id IN ({marks})", tuple(ours)).fetchall():
+                db.execute("UPDATE runs SET ended = NULL WHERE id = ?", (row,))
+                seg = ours[row].seg
                 if seg is not None:
                     db.execute("UPDATE segments SET end = NULL WHERE rowid = ? AND run = ?",
-                               (seg[0], run))
+                               (seg[0], row))
+
+        def new_file() -> None:
+            # Nothing of any run is in the file that is (or will be) open now.
+            for run in live.values():
+                run.row = run.seg = None
+                run.dirty = True
 
         def maintain_if_due() -> None:
             nonlocal next_maint
@@ -775,94 +933,129 @@ class Recorder:
                 self._maintain(db)
 
         closing = False
+        held: List[tuple] = []     # a batch whose transaction couldn't begin
+        retry_at = 0.0
         while not closing:
-            try:
-                batch = [self._q.get(timeout=1.0)]
-            except queue.Empty:
-                batch = []
-            while len(batch) < _BATCH:
+            if held:
+                # The same batch again, a moment later (an error that comes
+                # at once must not turn this into a busy loop).
+                time.sleep(max(0.0, min(_RETRY_S, retry_at - time.monotonic())))
+                batch, held = held, []
+            else:
                 try:
-                    batch.append(self._q.get_nowait())
+                    batch = [self._q.get(timeout=1.0)]
                 except queue.Empty:
-                    break
+                    batch = []
+                while len(batch) < _BATCH:
+                    try:
+                        batch.append(self._q.get_nowait())
+                    except queue.Empty:
+                        break
             if db is None:
+                # Nothing is written while the file can't be opened, but
+                # which targets start, stop and change route is followed:
+                # once it opens, the ones running then are recorded.
                 release(batch)
                 closing = any(item[0] == "close" for item in batch)
+                remember(batch)
+                for handle in [h for h, run in live.items() if run.ended is not None]:
+                    del live[handle]
                 if not closing and reopen.due():
                     db = self._open()
                     reopen.failed() if db is None else reopen.reset()
                 continue
             this_minute = int(self._clock() // 60)
-            if not batch and not any(k[1] < this_minute for k in minutes):
+            if not (batch or names or clear_due or any(k[1] < this_minute for k in minutes)
+                    or any(run.dirty for run in live.values())):
                 # Nothing to write. Don't take the write lock, which the
                 # other program may be waiting for, only to give it back.
                 maintain_if_due()
                 continue
             waiting = []
             everything = False       # write the minute in progress too (save_now)
+            at = None                # the item being applied; None: the transaction hasn't begun
             try:
                 # IMMEDIATE: the batch reads before it writes (revive, a
-                # route's run), and a transaction that turns from reading to
-                # writing fails at once if the other program wrote in between.
+                # route's stored routes), and a transaction that turns from
+                # reading to writing fails at once if the other program
+                # wrote in between.
                 db.execute("BEGIN IMMEDIATE")
+                at = -1
+                if resync:
+                    for run in live.values():
+                        verify(run)
+                    resync = False
                 revive()
-                for item in batch:
+                if clear_due:
+                    clear()
+                for handle, run in list(live.items()):
+                    if run.dirty:
+                        try:
+                            settle(handle, run)
+                        except sqlite3.Error:
+                            raise
+                        except Exception:
+                            # Tried again with every batch, one run's trouble
+                            # would stop every run's recording.
+                            run.dirty = False
+                            logging.getLogger("pingerplot.history").exception(
+                                "couldn't bring the history in line for %s", run.target)
+                for at, item in enumerate(batch):
                     if item[0] == "close":
                         closing = True
-                    elif item[0] == "clear":
-                        # Everything goes except what keeps runs in progress
-                        # recording: their run rows and the route each is on.
-                        active = tuple(run_ids.values()) or (-1,)
-                        marks = ",".join("?" * len(active))
-                        for table in ("probes", "minutes", "events"):
-                            db.execute(f"DELETE FROM {table}")
-                        db.execute(f"DELETE FROM segments WHERE end IS NOT NULL "
-                                   f"OR run NOT IN ({marks})", active)
-                        db.execute("DELETE FROM routes WHERE id NOT IN (SELECT route FROM segments)")
-                        db.execute(f"DELETE FROM runs WHERE id NOT IN ({marks})", active)
-                        minutes.clear()
-                        last_rtt.clear()
                     elif item[0] == "flush":
                         waiting.append(item[1])
                         everything = everything or len(item) > 2
                     else:
                         apply(item)
+                at = len(batch)
+                for addr, name in names.items():
+                    db.execute("UPDATE addrs SET name=? WHERE id=?", (name, addr_id(addr)))
                 # Minutes that have ended (by the clock, so a quiet target's
                 # last minute isn't held forever) go to disk with the batch.
-                flush_minutes(before=int(self._clock() // 60), run=None)
+                flush_minutes(before=int(self._clock() // 60))
                 if closing or everything:
                     flush_minutes()
                 db.execute("COMMIT")
-                if write_failing:
-                    write_failing = False
-                    self._report("History recording has recovered.", kind="info")
             except Exception as exc:  # any other type ended this thread, and all recording, unseen
                 try:
                     db.execute("ROLLBACK")
                 except sqlite3.Error:
                     pass
                 release(batch)
-                # Ids handed out inside the rolled-back transaction no longer
-                # exist; nothing later may point at them.
-                addr_ids.clear()
-                addr_ids[""] = NO_REPLY
-                open_seg.clear()
-                try:
-                    for handle, rid in list(run_ids.items()):
-                        if not db.execute("SELECT 1 FROM runs WHERE id=?", (rid,)).fetchone():
-                            del run_ids[handle]
-                            continue
-                        # The segment each run is on, as the file has it.
-                        # Forgotten here, the run's next route change opened
-                        # a second segment and never closed this one.
-                        seg = db.execute("SELECT rowid, route FROM segments WHERE run=? "
-                                         "AND end IS NULL ORDER BY start DESC LIMIT 1",
-                                         (rid,)).fetchone()
-                        if seg is not None:
-                            open_seg[rid] = (seg[0], seg[1])
-                except sqlite3.Error:
-                    run_ids.clear()
-                    open_seg.clear()
+                # The writer must stop when asked, whatever became of the batch.
+                closing = closing or any(item[0] == "close" for item in batch)
+                if at is None:
+                    # The transaction never began (the other program held
+                    # the file for longer than a statement waits): nothing
+                    # of the batch was looked at. Keep it, whole, and write
+                    # it at the next try. Meanwhile the queue holds what
+                    # is measured, up to MAX_QUEUED.
+                    held = [item for item in batch if item[0] not in ("flush", "close")]
+                    retry_at = time.monotonic() + _RETRY_S
+                else:
+                    # Nothing the batch wrote is in the file: no minute was
+                    # flushed, no run ended, and ids handed out inside it no
+                    # longer exist. Its probes' and events' rows are lost.
+                    # What it says of its runs still holds, also in the
+                    # items it never got to, and its probes still count in
+                    # their minutes; the next transaction brings the file
+                    # in line (settle, flush_minutes).
+                    flushed.clear()
+                    del finished[:]
+                    addr_ids.clear()
+                    addr_ids[""] = NO_REPLY
+                    resync = True
+                    for run in live.values():
+                        run.dirty = run.rerouted = True
+                    remember(batch[max(at, 0):at + 1])       # the one it failed at
+                    remember(batch[at + 1:], count_probes=True)
+                    # The summaries wait in memory to be written again, but
+                    # not without end: an hour of them, if writing keeps
+                    # failing.
+                    oldest = int(self._clock() // 60) - _KEEP_MINUTES
+                    for key in [k for k in minutes if k[1] < oldest]:
+                        del minutes[key]
                 if _is_damage(exc):
                     # The file itself is damaged ("malformed", "not a
                     # database"): every batch would fail from now on. Keep it
@@ -873,16 +1066,37 @@ class Recorder:
                         pass
                     db = self._open(damaged=exc)
                     reopen.failed() if db is None else reopen.reset()
-                    run_ids.clear()
-                    minutes.clear()
-                    last_rtt.clear()
-                    write_failing = False
+                    new_file()
+                    resync = write_failing = False
+                    if db is None:
+                        minutes.clear()
                     continue
                 if not write_failing:
                     write_failing = True
-                    why = exc if isinstance(exc, sqlite3.Error) else f"{type(exc).__name__}: {exc}"
-                    self._report(f"History recording failed ({why}); what was measured in "
-                                 f"the meantime isn't recorded. Retrying.")
+                    why = (_why(exc) if isinstance(exc, sqlite3.Error)
+                           else f"{type(exc).__name__}: {exc}")
+                    if at is None:
+                        self._report(f"The history can't be written just now: {why}. What is "
+                                     f"measured meanwhile is kept and written when it can be. "
+                                     f"Retrying.")
+                    else:
+                        self._report(f"History recording failed: {why}. Probes and events "
+                                     f"aren't recorded until it works again; their minute "
+                                     f"summaries are, for up to an hour. Retrying.")
+            else:
+                for key in flushed:
+                    minutes.pop(key, None)
+                flushed.clear()
+                for handle in finished:
+                    live.pop(handle, None)
+                    for key in [k for k in last_rtt if k[0] == handle]:
+                        del last_rtt[key]
+                del finished[:]
+                names.clear()
+                clear_due = False
+                if write_failing:
+                    write_failing = False
+                    self._report("History recording has recovered.", kind="info")
             for done in waiting:
                 done.set()
             maintain_if_due()
