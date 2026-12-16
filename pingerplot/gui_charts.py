@@ -8,6 +8,7 @@ changed, see model.draw_version).
 from __future__ import annotations
 
 import math
+import time
 from dataclasses import dataclass
 from typing import Callable, Dict, List, Optional
 
@@ -26,6 +27,35 @@ def fmt_ms(v: Optional[float]) -> str:
     if v < 10:
         return f"{v:.1f}"
     return f"{v:.0f}"
+
+
+def clock(t: float, span: float = 0.0, now: Optional[float] = None) -> str:
+    """The local clock time of ``t``, for an axis end or an event: with
+    seconds while they matter (``span``, the time shown, under ten minutes),
+    and with the day when it isn't today's ("Tue 15 Dec 14:03"). A stopped
+    target's graph, a saved session and an event list that spans days all
+    show times that aren't "now"."""
+    try:
+        when, today = time.localtime(t), time.localtime(now)
+    except (OverflowError, OSError, ValueError):
+        return ""
+    fmt = "%H:%M:%S" if span < 600 else "%H:%M"
+    if when[:3] != today[:3]:
+        fmt = "%a %d %b " + fmt
+    return time.strftime(fmt, when)
+
+
+def fmt_span(seconds: float) -> str:
+    """A length of time in the unit that reads best: 42 s, 25 min,
+    3 h 05 min, 2 d 4 h."""
+    s = int(round(seconds))
+    if s < 120:
+        return f"{s} s"
+    if s < 7200:
+        return f"{round(s / 60)} min"
+    if s < 172800:
+        return f"{s // 3600} h {s % 3600 // 60:02d} min"
+    return f"{s // 86400} d {s % 86400 // 3600} h"
 
 
 def row_tag(v: HopView, is_dest: bool) -> str:
@@ -108,8 +138,11 @@ def plot_series(c, ink: Ink, samples, x0, x1, y_base, y_top, y_max, t_min, span,
         c.create_line(x, y_base, x, y_base - tick_h, fill=ink.col["loss"], width=1)
 
 
-def draw_graph(c, ink: Ink, ttl: Optional[int], samples: List[Sample]) -> None:
-    """The selected hop's latency over the samples kept."""
+def draw_graph(c, ink: Ink, ttl: Optional[int], samples: List[Sample],
+               now: Optional[float] = None) -> None:
+    """The selected hop's latency over the samples kept. Under it, the clock
+    time at each end and how long that is: the right end is only "now" for a
+    target that's running."""
     S = ink.s
     c.delete("all")
     w, h = c.winfo_width(), c.winfo_height()
@@ -145,8 +178,22 @@ def draw_graph(c, ink: Ink, ttl: Optional[int], samples: List[Sample]) -> None:
         c.create_oval(lx - r, ly - r, lx + r, ly + r, fill=ink.col["line"], outline="")
         c.create_text(lx - S(6), ly - S(8), text=fmt_ms(last.rtt), anchor="se",
                       fill=ink.col["line"], font=ink.font(-2, "semibold"))
-    c.create_text(x1, y_base + S(13), text=f"← {span:.0f}s  ·  now →",
-                  anchor="e", fill=ink.col["axis_text"], font=ink.font(-2))
+    y = y_base + S(13)
+    axis = dict(fill=ink.col["axis_text"], font=ink.font(-2))
+    right = c.bbox(c.create_text(x1, y, text=clock(t1, span, now), anchor="e", **axis))
+    if t1 - t0 < 1:
+        return                      # one sample: one time
+    # The start, then how long it is between them, each only if it fits.
+    gap = S(12)
+    start = c.create_text(x0, y, text=clock(t0, span, now), anchor="w", **axis)
+    left = c.bbox(start)
+    if left[2] + gap > right[0]:
+        c.delete(start)
+        return
+    length = c.create_text((x0 + x1) / 2, y, text=fmt_span(span), anchor="center", **axis)
+    box = c.bbox(length)
+    if box[0] - gap < left[2] or box[2] + gap > right[0]:
+        c.delete(length)
 
 
 def fit_text(widget, text: str, font, width: int) -> str:
@@ -168,9 +215,10 @@ def fit_text(widget, text: str, font, width: int) -> str:
     return text[:lo].rstrip() + "…" if lo else ""
 
 
-def draw_timeline(c, ink: Ink, views: List[HopView], data: Dict[int, List[Sample]]) -> str:
+def draw_timeline(c, ink: Ink, views: List[HopView], data: Dict[int, List[Sample]],
+                  now: Optional[float] = None) -> str:
     """Every hop as a strip on one shared time and latency scale. Returns the
-    caption for the view's header."""
+    caption for the view's header, which says what time the strips cover."""
     S = ink.s
     c.delete("all")
     w = c.winfo_width()
@@ -211,7 +259,13 @@ def draw_timeline(c, ink: Ink, views: List[HopView], data: Dict[int, List[Sample
                     tick=S(6))
         c.create_text(gx1 - S(4), y_top + S(2), anchor="ne", text=fmt_ms(v.current),
                       fill=ink.col["line"], font=ink.font(-3, "semibold"))
-    return f"All hops on one scale, 0 to {g_max:.0f} ms  ·  last {span:.0f} s  ·  {n} hops"
+    parts = [f"All hops on one scale, 0 to {g_max:.0f} ms", f"{n} hops"]
+    if times:
+        covers = clock(max(times), span, now)
+        if span >= 1:
+            covers = f"{clock(t_min, span, now)} to {covers} ({fmt_span(span)})"
+        parts.insert(1, covers)
+    return "  ·  ".join(parts)
 
 
 def _ttl_list(ttls: List[int]) -> str:

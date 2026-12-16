@@ -28,13 +28,14 @@ from typing import Dict, List, Optional, Tuple
 from . import __version__, appicon, compare as cmpmod, errorlog, geoip, history, icmp, settings
 from . import theme as themes, tkthreads, tray as traymod, updater, winplatform, xdg
 from . import gui_hopinfo, gui_recording, investigate, locating, trouble
-from .gui_charts import BAD_MS, WARN_MS, Ink, draw_graph, draw_map, draw_timeline, fmt_ms, row_tag
+from .gui_charts import (BAD_MS, WARN_MS, Ink, clock, draw_graph, draw_map, draw_timeline, fmt_ms,
+                         fmt_span, row_tag)
 from .gui_history import HistoryPage
 from .gui_settings import REPO_URL, EditTargetDialog, OptionVars, SettingsPage, full_log_path
 from .gui_updates import Updates
 from .gui_widgets import (Nav, ScrollFrame, TargetCard, WheelScroll, bind_context_menu, fit_columns,
                           side_scroll)
-from .model import HopView, csv_safe, draw_version, mos, mos_label
+from .model import DEFAULT_HISTORY, HopView, csv_safe, draw_version, mos, mos_label
 from . import monitor
 from .monitor import Monitor
 
@@ -165,6 +166,8 @@ class App:
         self._last_event_seq = -1
         self._draw_ver = None                        # what the visible canvas last showed
         self._note_until = 0.0
+        self._events_day = None                      # the day the Events list's times were written
+        self._events_dated = False                   # its Time column is wide enough for a date
         self._cards: Dict[str, TargetCard] = {}
         self._stop_all_took: Dict[str, bool] = {}    # what Stop all stopped: name -> was paused
         self._all_buttons = None                     # (Start all shown, Stop all shown)
@@ -518,6 +521,10 @@ class App:
         self.mos_label_w.pack(side="left")
         self.detail_stats = ttk.Label(stats, text="", style="Muted.TLabel")
         self.detail_stats.pack(side="left", padx=(S(10), 0))
+        # Straight after the probe count, once the count has stopped growing:
+        # how far back those probes go (see _update_covers).
+        self.detail_covers = ttk.Label(stats, text="", style="Muted.TLabel")
+        self.detail_covers.pack(side="left", padx=(S(4), 0))
 
         self.banner = ttk.Frame(parent, style="Banner.TFrame", padding=(S(14), S(8)))
         self.banner_label = ttk.Label(self.banner, text="", style="Banner.TLabel",
@@ -982,6 +989,7 @@ class App:
         self._draw_ver = None
         self.tree.delete(*self.tree.get_children())
         self.events_tree.delete(*self.events_tree.get_children())
+        self._events_time_width(dated=False)
         self._show_event()
         self._refresh_once()
 
@@ -1712,6 +1720,7 @@ class App:
         self._update_cards()
         views, status, target_ip, _target_input = self.monitor.snapshot()
         self._update_detail(views, status, target_ip)
+        self._update_covers(views)
         self._update_elevate_button()
         self._update_table(views)
         self._update_events()
@@ -1877,6 +1886,20 @@ class App:
     _WORKING = ("Monitoring", "Paused")
     _STARTING = ("Resolving", "Tracing route")
 
+    def _update_covers(self, views: List[HopView]) -> None:
+        """Say how far back the destination's numbers go, once they no longer
+        go back to the start. A hop keeps its last 600 probes: from then on
+        "600 probes" stands still and loss, average and jitter cover only the
+        most recent 25 minutes or so, which nothing used to say."""
+        mon, text = self._active_monitor(), ""
+        if mon is not None and views and self._active not in self._loaded \
+                and views[-1].sent >= DEFAULT_HISTORY:
+            kept = mon.samples_for(views[-1].ttl)
+            if kept:
+                text = f"(the last {fmt_span(kept[-1].t - kept[0].t)})"
+        if self.detail_covers.cget("text") != text:
+            self.detail_covers.configure(text=text)
+
     @staticmethod
     def _describe(mon: Monitor, status: str) -> str:
         """How a monitoring target runs, in one line: "Stopped" for one the
@@ -1940,13 +1963,32 @@ class App:
             if self.tree.exists(str(last_ttl)):
                 self.tree.selection_set(str(last_ttl))
 
+    def _events_time_width(self, dated: bool) -> None:
+        """The Time column: as wide as a time, or a day and a time once the
+        list holds an event from another day."""
+        if dated != self._events_dated:
+            self._events_dated = dated
+            self.events_tree.column("time", width=self.s(150 if dated else 90))
+
     def _update_events(self) -> None:
         new, last = self.monitor.events_after(self._last_event_seq)
+        tree = self.events_tree
+        # A time alone means today. The list can span days, so an event from
+        # another day carries its date, and at midnight the rows already
+        # there are written again: yesterday's 14:03:22 isn't today's.
+        today = time.localtime()[:3]
+        times = []
+        if today != self._events_day:
+            self._events_day = today
+            for iid in tree.get_children():
+                times.append(clock(float(tree.set(iid, "at"))))
+                tree.set(iid, "time", times[-1])
         for e in new:
-            ts = time.strftime("%H:%M:%S", time.localtime(e.t))
+            times.append(clock(e.t))
             tag = e.kind if e.kind in ("alert", "clear", "route", "warn") else "info"
-            self.events_tree.insert("", "end", values=(ts, e.kind.title(), e.text, repr(e.t)),
-                                    tags=(tag,))
+            tree.insert("", "end", values=(times[-1], e.kind.title(), e.text, repr(e.t)), tags=(tag,))
+        if any(" " in t for t in times):        # "Tue 15 Dec 14:03:22" needs the room
+            self._events_time_width(dated=True)
         if new:
             # As many rows as the monitor keeps events. Unbounded, an ECMP hop
             # whose responder alternates each round added a route event per
