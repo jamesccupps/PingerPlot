@@ -72,11 +72,12 @@ site-packages enabled; `py -3.12` matches the release build). Linux needs
 - `pingerplot/headless.py`: config → `Target`s, `supervise()` (restart with back-off), `print_events()`,
   `print_status()`, `run_report()`/`format_report()`, `print_comparison()`, `shutdown_all()`.
 - `pingerplot/compare.py`: baseline diff (per TTL; a changed address is *rerouted*, never a latency delta).
-- `pingerplot/geoip.py`: the Map tab's ipwho.is lookups (opt-in, rate-limited, private addresses never sent).
-  `places.py` reads a router's city from its name; `locating.py` decides what's shown: the name first, then the
-  database unless round trips rule it out. Every location on screen comes from a `locating.Locator` (a test scans
-  for `geo.get` anywhere else). Anchors (routers placed by name) come from every live target: the check is only
-  valid for round trips measured from the same place at about the same time.
+- `pingerplot/geoip.py`: ipwho.is lookups (on by default while monitoring; off, only the Map asks; rate-limited,
+  private addresses never sent). `places.py` reads a router's city from its name; `locating.py` decides what's
+  shown: the name first, then the database, each unless round trips rule it out. Every location on screen comes
+  from a `locating.Locator` (a test scans for `geo.get` anywhere else). Anchors (routers placed by name) come from
+  every live target: the check is only valid for round trips measured from the same place at about the same time.
+  `trouble.py`: "where the trouble is" (`rank()`, `verdict()`, `shared()`), for the Map and the alert text.
 - `pingerplot/settings.py`, `appicon.py` (the icon, drawn), `worldmap.py` (Natural Earth coastlines as data),
   `selftest.py`.
 - `launch.ps1` (+ `Setup.cmd`, `PingerPlot.vbs`): launch, elevate, shortcuts, the elevated logon task.
@@ -90,8 +91,8 @@ site-packages enabled; `py -3.12` matches the release build). Linux needs
   pictures come from `--shots site/images`. `scripts/make_social_preview.py` (Pillow, dev only). `site/`: the
   GitHub Pages page (`.github/workflows/pages.yml`).
 - Data (never in the repo): `%APPDATA%\PingerPlot\` (`settings.json`, `update.log`; XDG config dir elsewhere), or
-  beside the exe for a portable copy (`portable.txt` there), or `PINGERPLOT_DATA_DIR`. Probe CSVs and sessions
-  wherever the user puts them.
+  beside the exe for a portable copy (`portable.txt` there), or `PINGERPLOT_DATA_DIR`. Probe CSVs wherever the
+  user puts them, a path that isn't absolute under `settings.log_dir()`; sessions wherever the user puts them.
 
 ## Design decisions and gotchas
 
@@ -137,21 +138,85 @@ site-packages enabled; `py -3.12` matches the release build). Linux needs
   quoted echo header; Linux's ping sockets already deliver only a socket's own replies. Untested on a Mac.
 - **Probe log**: one file per target (no target column; the CSV layout stays compatible), rolls over at 25 MB with
   one backup; a failed rollover (the file open in Excel) logs once, keeps appending and retries after 60 s.
-  RTT to 3 decimals with zeros trimmed.
+  RTT to 3 decimals with zeros trimmed. The window resolves a path that isn't absolute against `settings.log_dir()`
+  (`gui_settings.full_log_path()`, in `App._start`) before the engine sees it, and saves the resolved path: the
+  engine opens what it's given, relative to wherever the program started. `log_dir()` is `Documents\PingerPlot`
+  (`settings.documents_dir()`: Windows' known folder via `SHGetFolderPathW`, XDG `user-dirs.dirs`, `~/Documents`),
+  or `config_dir()/logs` for a portable copy or `PINGERPLOT_DATA_DIR`. Headless still resolves beside its config.
 - **Sessions and configs are untrusted input**: `hop_from_session()` type-checks every field; `load_dict()` parses
   everything before changing state; files people author are read as `utf-8-sig` (PowerShell 5.1 writes a BOM).
 - **Settings** save per-target options (`target_options`, filtered to `START_OPTION_KEYS` on load; a 1.3.x file
   with names only still loads). A loaded session lives in `_monitors` as `"<name> (loaded)"` and is never saved as
   a target.
-- **Geo lookups**: a network failure raises `LookupFailed` (counted, retried after 60 s); a well-formed "no
-  location" is cached.
+- **No writes through a link.** `settings.save()` and `GeoResolver.save()` open their `.tmp` with
+  `settings.open_temp()`: a link or junction there (`history._is_link`, any reparse point) raises `LinkRefused`
+  (logged once; the save returns False, the link is left), otherwise a leftover file is unlinked and the temp
+  created `O_EXCL`, 0o600, so a link planted after the check is never followed. Run elevated, PingerPlot would
+  otherwise write wherever a planted link points. A settings folder that is itself a link is still accepted.
+- **Geo lookups**: only an answer with the service's `"success"` is cached (no usable position there is "no
+  location", kept 30 days). Anything else raises `LookupFailed`: `replied` says an HTTP reply came back, and only
+  those count toward `_DAILY_CAP`; `NotAnAnswer` (JSON without `"success"`: its limit message, a filter's page) is
+  retried after `_UNSURE_RETRY_S`, other failures after `_RETRY_S`. `_FRUITLESS_LIMIT` failures in a row pause
+  everything (`_paused_until`, `_RETRY_S` doubling to an hour; `paused` is the Map's reason). Each worker gets its
+  own stop `Event` as an argument: `start()` after `stop()` starts a new worker at once while the old one finishes
+  the lookup it's in (up to 6 s), so the day's count is taken under `_lock` and saves under `_save_lock`. With
+  lookups off, `App._apply_lookups()` runs every refresh: the worker runs only while `_map_showing()`
+  (`winfo_viewable`), and `forget_queued()` drops what's waiting when it stops or the setting goes off. Nothing
+  else may call `geo.request()` with the setting off (hop Details, History's hops check `lookup_var`).
+- **Locations are checked both ways.** `Locator.where()` runs `ruled_out()` on a name's place as well as the
+  database's: ruled out, it's `Where.name_why` (Details shows it), the database's answer is used if it passes, and
+  `anchors()` already drops a name that contradicts the rest. Two names that contradict only each other are both
+  dropped as anchors, so both are still drawn. `Monitor._where()` (alert text) builds
+  `Locator(None, anchors(...), path_of(views))`: names only, the same check.
+- **Where the trouble is** (`trouble.py`) speaks only from evidence. `rank()` returns `Ranked` rows with `probes`
+  (the fewest at any answering hop) and `onset`. Below `MIN_PROBES` (20) at every hop `verdict()` only says how
+  many so far (`quiet=True`, for alerts, returns ""). `_onset()` calls loss only when the destination's carried
+  loss is at least 1% and over `NOISE_SE` (2) standard errors from none (4 lost probes). It names the lossiest
+  place at the hop where its loss begins if the step into that hop is beyond noise; otherwise the first hop beyond
+  noise of none, "at" if the step into it is beyond noise too, else "at or before hop N". `shared()` uses the same
+  onset. A hop with no place is a row of its own (`PlaceRow.router`: "at", not "in"). Pass `reached`
+  (`Monitor.reached_target`): when the destination never answered, the hop list ends at the last router and its
+  loss isn't the destination's. The rows (and the webhook's `where`) keep the plain figures.
 - **Headless prints events** (`print_events`, through an encoder that can't raise on a cp437 console). A target that
   stops (DNS down at boot) is restarted with back-off from 30 s to 5 min; the event cursor resets with it.
 - **Elevation.** The elevated logon task (`launch.ps1 -InstallAutostart`) is retired (1.4.3): an unelevated program
   could steer it through HKCU's py-launcher state or settings.json (the 2026-11-05 review, M1/M2). `-Elevated` and the
   shortcuts resolve the real interpreter unelevated and run it with `-E -s` (not `-I`: that drops the script's folder
   from `sys.path`). An elevated window (`winplatform.is_elevated()`, root on POSIX too) takes no `log_path` from
-  settings.json. Open: an elevated and an unelevated copy can still run side by side (mutex error 5, UIPI; M3).
+  settings.json, but keeps what the file held (`_kept_log_path`, `_kept_target_logs`) and `_save_settings` writes
+  it back wherever the session set none, unopened: saving the blanks wiped every saved path. Open: an elevated and
+  an unelevated copy can still run side by side (mutex error 5, UIPI; M3).
+- **The history writer keeps runs in memory.** `_write_loop` holds each run in progress as a `_Run` (its row id,
+  address, route, open segment, end) and `settle()`s the file to it inside every transaction, so a run started,
+  rerouted or ended while the file couldn't be written, or before a damaged file was replaced (`new_file()`), is
+  written once it can be. A batch whose `BEGIN IMMEDIATE` fails is `held` whole and retried after `_RETRY_S`; one
+  that fails later loses its probe and event rows, but `remember()` keeps its run items and tallies its probes,
+  and `resync`/`verify()` read each run's open segment back. Minutes leave memory only after COMMIT (`flushed`),
+  at most `_KEEP_MINUTES` of them. IMMEDIATE, not deferred: a batch reads before it writes (`revive()`, the stored
+  routes), and a deferred transaction that turns into a writer fails at once if the other program wrote between.
+  Only `_is_damage()` (SQLITE_CORRUPT, SQLITE_NOTADB) and, at open, `_wrong_shape()` set a file aside; a locked,
+  read-only or full file is left alone and reopened on `_Backoff(*_REOPEN_S)`. At open, `_close_abandoned()` ends
+  this program's (`gui` or `headless`) open runs where their record stops; `revive()` lets a copy that is still
+  running reopen the runs a second copy of the same program closed that way.
+- **An open segment isn't "until now".** The History reader (`investigate.segment_end()`) ends a segment with no
+  `end` at the run's next segment, else the run's end, else `Reader.recorded_until()` (the last probe, else the end
+  of the last summarized minute); only a run that recorded something within `_live_grace()` (`LIVE_S`, 150 s, or
+  twice the interval plus a minute if that's longer) is on its route until now. `Recorder.save_now()` (from
+  `_session_ending`, Tk's `WM_SAVE_YOURSELF`) writes the minute in progress without closing.
+- **Context menus** are bound with `gui_widgets.bind_context_menu(widget, at_pointer, at_keyboard)`: Button-3, plus
+  Button-2 and Control-click on aqua (untested, no Mac), and Shift+F10, `<App>` (Windows) and `<Menu>` (X11), each
+  bound in a `try` because Tk rejects a keysym its platform hasn't got. The hop table also opens its menu on Return.
+- **The mouse wheel** inside a `ScrollFrame` never steps a `TSpinbox` or `TCombobox`: `gui_widgets.guard_wheel()`
+  wraps those classes' wheel bindings (they run before the page's own) in a check. Outside one they work as Tk made
+  them.
+- **The Add box** goes through `gui.target_from(text)`, which returns `(host, "")` or `("", reason)`: the host out
+  of a URL or `host:port`, lower-cased; IPv6 and non-hosts refused under the box (`_add_problem`), and the reason
+  never repeats the text (a pasted URL can hold a password). `_start` then matches an existing target
+  case-insensitively.
+- **Notifications are gathered.** `_update_tray` keeps each target's latest alert or clear in `_notes` for
+  `NOTIFY_GATHER_S` (3 s) from the first and sends one notification from `gathered_note()`; the click opens the
+  first target alerting. `Shell_NotifyIcon` keeps one click action, the newest notification's. Tests that want
+  one notification per event set `app.NOTIFY_GATHER_S = 0`.
 
 - **Tk objects die on the main thread.** A `tk.Variable` or `PhotoImage` garbage-collected on a worker thread calls
   into Tcl from there, which waits for the main loop (68 s per App in the suite). `tkthreads.install()` (first thing
@@ -178,6 +243,8 @@ site-packages enabled; `py -3.12` matches the release build). Linux needs
 - `tests/conftest.py` puts `tests/` on `sys.path` and imports `gui_harness` (which imports tkinter optionally: a
   skip raised while loading conftest is a collection error). The `app` fixture redirects `%APPDATA%` first, cancels
   the refresh timer and geo worker, and reports the ICMP backend available (its dialog would hang under xvfb).
+  Every test gets a throwaway Documents (`settings.documents_dir` patched), so a probe log can't land in the real
+  one.
 - `tests/sim_network.py` is a pretend path (`SimPath`: routers by TTL, silent hops, seeded loss, an outage, a
   destination that answers any TTL from its distance on) and `Sim` runs the worker's own round against it with no
   sockets, threads or clock. Anything about outages, lossy paths or route length belongs in
@@ -189,7 +256,8 @@ site-packages enabled; `py -3.12` matches the release build). Linux needs
 - `test_packaging.py` enforces the workflow rules: no `${{ }}` inside `run:`, actions pinned by SHA with a version
   comment, only the publish job can write, only the sign job reads the release key (and installs nothing), only the
   authenticode job can sign in to Azure (and runs nothing from PyPI, never the program), only `pypi.yml`'s publish job
-  holds PyPI's token (and runs nothing but the publish action), the downloads are tested
+  holds PyPI's token (and runs nothing but the publish action) and it needs `release-ready` (`actions: read`, no
+  write, no `uses:`: it checks out and installs nothing), the downloads are tested
   after they're signed, a `-signtest` tag publishes nothing, checkouts without credentials, the build lock hashed,
   the updater and the build agree on asset names.
 - GUI tests that need worker threads drain `app._ui_jobs` themselves (`tests/test_gui_updates.py`).
@@ -233,8 +301,11 @@ a signing change. Delete the tag afterwards (`git push origin :refs/tags/<tag>`)
 annotations (`::notice title=Signature::`), readable without signing in through the check-runs API.
 `pypi.yml` publishes the package to PyPI as `pingerplot` for the same tag (not a `-signtest` one): Trusted Publishing
 from the `pypi` environment, no token stored, the build tools hash-pinned in `packaging/requirements-pypi.txt`. It
-refuses a tag that isn't the version in `pyproject.toml`. PyPI never takes the same version twice, so a bad upload is
-fixed with a new version. Dispatching it by hand with a tag publishes that release.
+refuses a tag that isn't the version in `pyproject.toml`. Its `release-ready` job waits for `release.yml`'s run for
+the same tag (the Actions API, this run's read-only token; up to 10 minutes for the run to appear, about 85 for it to
+finish) and fails unless it succeeded, so PyPI never gets a version the release page hasn't (1.7.1 did). PyPI never
+takes the same version twice, so a bad upload is fixed with a new version. Dispatching it by hand with a tag
+publishes that release, after the same check.
 Dependabot proposes newer action pins and lock entries monthly; check each lock hash against PyPI's published
 digests before taking it.
 
