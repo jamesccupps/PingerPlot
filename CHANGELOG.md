@@ -8,7 +8,36 @@ All notable changes to PingerPlot are recorded here. The format follows
 
 What PingerPlot does when a destination stops answering, gets lossy or was
 never answering. A review on 2026-12-16 ran the engine against simulated
-outages, which the tests never had, and these are what it found.
+outages, which the tests never had, and these are what it found. The same
+review then went through where the trouble is, router locations and lookups,
+the history file and the window, and the rest of this list comes from that.
+
+### Added
+
+- **Start all, and a Stop all that can be undone.** Nothing started targets
+  together, so a slip onto Stop all with 25 targets meant 25 Starts, one card
+  menu at a time. Start all, beside Stop all above the target list and in the
+  tray menu, starts exactly what Stop all stopped, each with its own
+  settings, the paused ones paused again; targets that were already stopped
+  stay stopped. With nothing of Stop all's to put back, it starts every
+  stopped target. Each button shows only while it has something to do, and
+  each keeps its own place, so a double-click on Stop all can't start
+  everything again.
+- **An event in full, and Copy.** The Events list shows one line per event,
+  cut off at the column's edge, and an alert's "where the trouble is" was
+  the part cut off. The selected event is now shown whole under the list,
+  with its date and time. Ctrl+C, or Copy in its menu (a right-click, the
+  Menu key or Shift+F10), copies the selected events, a line each: date and
+  time, type and text, tab-separated like the hop table's Copy row.
+- **What time the live views cover.** A hop keeps its last 600 probes: once
+  it has them, "Sent" stands still and loss, average and jitter cover only
+  the most recent 25 minutes or so at the defaults, and nothing said so. The
+  header now says "(the last 25 min)" after the probe count. The graph's axis
+  gives the clock time at each end and the length between ("11:35",
+  "25 min", "12:00"), with the day when it isn't today, where it read
+  "← 1500s · now →" even for a stopped target or a saved session. The
+  Timeline's caption reads "11:35 to 12:00 (25 min)", and an event from
+  another day shows its day in Events.
 
 ### Fixed
 
@@ -77,6 +106,153 @@ outages, which the tests never had, and these are what it found.
   seconds, doubling to 5 minutes, and its card says why it is waiting.
 - **The graph, timeline and map ran one round behind the hop table**, and
   stayed a sample short for as long as a target was paused.
+- **Where the trouble is was named from a handful of probes.** Three rounds
+  in, one lost probe read "Loss reaching the destination starts in Chicago
+  (hop 3, 33%)", and with 3% really lost from hop 3 on, 100 probes a hop
+  named a later hop more than half the time. The same sentence goes into
+  alert events and webhooks. Nothing is said now until every hop that
+  answers has 20 probes ("Where the trouble is shows after 20 probes at
+  every hop (3 so far)"; an alert leaves the sentence out). Loss is called
+  only when the destination's is at least 1% and more than chance would give
+  (from none, that takes four lost probes). When the probes can't pin the
+  hop down, the verdict says how far they go: "Loss reaching the destination
+  (7%) starts at or before hop 6 (Dallas)". The hop named is the one where
+  the place's loss begins, no longer the place's first hop, and "the same
+  router is where loss starts for N of your targets" waits for the same
+  evidence. The table and the webhook's `where` list keep the plain figures.
+  The cost: a real 3% loss is named after about 150 probes, and a hop newly
+  added to the path quiets the verdict for 20 rounds.
+- **Loss starting at your own router read as "Nothing on the path stands
+  out."** Routers with no place, the ones nearest you (your router, the
+  ISP's first hop, on private or carrier-NAT addresses), were left out of the
+  Map's table. Each is now a row of its own, under its name or address, and
+  the verdict names it: "Loss reaching the destination starts at
+  192.168.1.1 (hop 1, 8%)". Delay added on the way into one is reported too.
+  A router is "at" and a place "in", in the alert text as well.
+- **A destination that never answers got a loss verdict.** The last router
+  that answered stood in for it, so that router's rate-limited replies read
+  as the destination's loss: "Loss reaching the destination starts in
+  Dallas, US (hop 11, 40%)". The verdict now reads "The destination doesn't
+  answer, so where loss starts can't be told", with no loss in the table and
+  none counted toward loss that several targets share.
+- **A router's name could put it where it can't be.** Only the IP database's
+  answer was checked against the round trips. A router answering in 1 ms,
+  named `sto1.dc.example.net`, on a path that goes on through Boston and New
+  York, was drawn in Stockholm, and the verdict blamed Stockholm; `den`,
+  `mad`, `sea`, `pit`, `hel` and `mil` turn up in names the same way. A place
+  read from a name now gets the same check: ruled out, it's left off the map
+  and the tables, Details says why under "Where, from its name", and the
+  database's answer is used if it passes. Alert text, which read places from
+  names with no check, is checked against its own path the same way.
+- **Router lookups used up the day without an answer, or stopped for good.**
+  Offline, or with ipwho.is blocked, every failed lookup was tried again a
+  minute later and counted toward the 500 a day: a 15-hop target used the
+  day up in 33 minutes, and the Map said "500 lookups today" with none
+  answered. A reply that wasn't the service's answer (a message about its
+  allowance, a web filter's block page) was kept as "no location" for 30
+  days. And switching **Look up where routers are** off and on, or opening
+  the Map, within 6 seconds of a lookup stopped lookups until PingerPlot was
+  restarted. Now only a request that got a reply counts toward the day. After
+  five failed lookups in a row everything waits a minute, doubling to an
+  hour, until one is answered, and the Map says why ("lookups paused: can't
+  reach the lookup service; trying again in 4 min"). A reply that isn't an
+  answer is kept as nothing, and its address is asked again after an hour; a
+  wrong "no location" kept by an older version ages out within 30 days. The
+  cost: a request that timed out may have reached the service and isn't
+  counted, so 500 a day is 500 replies, not 500 requests sent.
+- **With "Look up where routers are" off, routers were still looked up.**
+  From the first look at the Map, lookups ran in every view and in the tray,
+  hop Details queued every router seen at its hop, and addresses queued
+  while the setting was on went out at the next Map visit. With the setting
+  off, lookups now run only while the Map is on screen (not with the window
+  minimized or in the tray), what's still waiting when it isn't is dropped,
+  switching the setting off drops what was waiting, and Details asks about
+  nothing. A lookup already sent when you leave the Map still completes.
+- **`settings.json` and `lookups.json` could be written through a link.**
+  Each is written to a temp file and renamed into place, and the temp file
+  was opened by name, following a link that any program running as you can
+  put there: PingerPlot run as administrator then wrote the settings
+  wherever it pointed, and the rename left `settings.json` itself a link. A
+  link or junction there is now refused (nothing is written, and `error.log`
+  says so once), and the temp file is made new each time.
+  `lookups.json.tmp` is now readable by its owner only, as
+  `settings.json.tmp` was. A settings folder that is itself a link is still
+  accepted.
+- **A run that nothing ended stayed "on its route until now".** After a
+  Windows restart with PingerPlot in the tray, a crash, or Task Scheduler
+  ending the headless runner, the History page credited the old route with
+  time and loss it never had (a route unused for five hours showed as 50% of
+  the last four, with the new route's latency and loss), until Clear
+  history. A failed write did the same to a run still going. A route now
+  ends where its run's record stops, only a run that recorded something in
+  the last few minutes is on its route until now, and each program ends the
+  runs it left open the next time it starts. When Windows ends the session,
+  the window also writes the minute in progress.
+- **A history file that couldn't be written was taken for a damaged one.**
+  Read-only, a healthy history was renamed `history.sqlite3.damaged-…` and an
+  empty one started, so the History page showed nothing of what had been
+  recorded. Locked by the other program for over 10 seconds, the rename
+  failed, the message still said a new one was started, and recording
+  stayed off until the next start. Only a file SQLite calls malformed or not
+  a database is set aside now. A read-only or locked file, a full disk or a
+  disk error leaves the file as it is and says which; PingerPlot tries again
+  after 20 seconds, then less often up to every 5 minutes, and says "History
+  recording is on again".
+- **A failed history write lost runs, route changes and minutes.** With the
+  file locked for over 10 seconds or the disk full, the whole batch was
+  dropped: a target that started in it lost its run and every later probe of
+  it, a run that ended in it stayed open, a route change in it was never
+  recorded, and a minute's summary was gone. After a damaged file was
+  replaced, running targets weren't recorded in the new one at all. Now a
+  write that can't start is kept whole and tried again a second later, and
+  one that fails partway loses only its probes' and events' rows: its runs,
+  route changes, ends, router names and minute summaries (up to an hour of
+  them) are written once writing works. Targets running when the file
+  opens, or when a damaged one is replaced, are recorded from then.
+- **The History chart drew time with nothing recorded.** For a target
+  monitored two half-hours of a 24-hour range, 3 minutes of loss drew as a
+  bar 71 minutes wide and the latency line ran straight across the 18 hours
+  between. A loss bar is now as wide as its own time, the line breaks where
+  nothing was recorded, and a lone point is a dot.
+- **The mouse wheel changed settings.** Scrolling down Settings or Edit
+  settings with the pointer passing over a number box or drop-down stepped
+  it: "Probe every" from 2.5 to 2.0, "Probe type" from ICMP to TCP, the
+  theme, each saved a second later. There the wheel now only scrolls the
+  page.
+- **A stopped or paused target kept its last status line.** After Stop, the
+  line under its name still read "Monitoring example.net [192.0.2.1] via
+  ICMP"; a target stopped while paused kept "Paused" and a grayed Resume
+  button; for up to an interval after Pause or Resume the line said the
+  opposite. It now says "Stopped", or "Paused · ICMP · every 2.5 s · 12
+  hops", at once; a target that stopped itself still says why. With every
+  running target paused, the header says "Paused" and the tray tip ends
+  "paused", not "Stopped" and "not monitoring".
+- **Saved probe-log paths were blanked by a session as administrator.** An
+  elevated window takes no log path from `settings.json`, but its next save
+  wrote those blanks over the file: after one Restart as administrator, no
+  target logged again until each path was typed back in. The elevated window
+  now writes back the paths the file held, without opening them; a path set
+  in that session is the one saved. The cost: from an elevated window,
+  logging can't be turned off for good; an empty box there means "not used
+  this session".
+- **The Add box started a target named whatever it held.** A pasted
+  `https://example.net/` or `example.net:443` became a card that said "Cannot
+  resolve", `Example.net` beside `example.net` probed the same host twice, an
+  empty box opened a message box, and each typo stayed in History's target
+  list for up to a year. The host is now taken out of what's typed: out of a
+  URL, without a port, path or spaces, in lower case. A name already in the
+  list selects its card and says so (and starts it, if it was stopped). An
+  empty box, text that can't be a host and an IPv6 address are refused in
+  red under the box, with the reason; the reason never repeats the text, as
+  a pasted URL can hold a password.
+- **A hop's Details… and Copy had no keyboard path**, and on a Mac with Tk
+  8.6 no path at all (the right button there is Button-2). Return, the Menu
+  key and Shift+F10 now open the selected hop's menu under its row, and on a
+  Mac the right button and Control-click do too (untested on a Mac).
+- **The Timeline's newest values sat on the slowest hops' lines.** Every
+  strip shares one scale, so the slowest hops' lines run along the top of
+  their strips, through the value in the corner: the values being read were
+  the ones that couldn't be. Each now sits to the right of its strip.
 - A route that got shorter only because the first trace had overshot (a probe
   to the destination was lost while its distance was measured) is an
   information line now, not a "Route shortened" event.
@@ -99,7 +275,38 @@ outages, which the tests never had, and these are what it found.
   Events says once that the name now resolves elsewhere. A service that moves
   by DNS while its old address still answers pings is followed an hour later
   than it was.
+- **Alerts that come together share one notification.** Each alert and
+  all-clear was a notification of its own: an ISP fault with 25 targets was
+  25, and since the tray keeps only the newest one's click, a click on any of
+  them opened the 25th target. They are now held for three seconds from the
+  first and sent as one. One target reads as before; several are counted and
+  named, as many as fit ("25 targets alerting"; "3 alerting, 2 back to
+  normal"), and a click opens the first target alerting. The cost: every
+  alert notification arrives up to three seconds later. Two notifications
+  minutes apart still share the tray's one click (a Windows limit).
+- **Remove asks first.** A slip onto Remove in a card's menu dropped the
+  target and its own settings at once. **Remove…** now asks; what the target
+  recorded stays in History. Closing a saved session's card doesn't ask.
+- **A probe log named without a folder goes in `Documents\PingerPlot`.** It
+  was opened as typed, so `probe.csv` landed wherever PingerPlot was started
+  from: the install folder from the Start menu, another folder when Windows
+  started it at sign-in. A name or relative path now goes in `PingerPlot` in
+  your Documents folder (wherever Windows has moved it; the XDG documents
+  folder on Linux), made on first use. A portable copy, and a
+  `PINGERPLOT_DATA_DIR` run, use `logs` beside their settings. A full path is
+  used as typed, and a relative path saved by an older version is resolved
+  the same way. The full path of each target's file shows under the box.
+  The costs: logs already written beside the program stay there, and new
+  rows go to the new file; and Documents is often synced by OneDrive, which
+  then uploads a file that grows all day (a full path elsewhere avoids
+  that). The headless runner still puts relative paths beside its config.
+- **PyPI gets a version only once its Windows release has succeeded.** The
+  PyPI and release workflows ran side by side, so 1.7.1 went to PyPI while
+  its Windows build failed its update test. The PyPI workflow now waits for
+  the release workflow's run for the same tag and publishes only if it
+  succeeded.
 
+## [1.7.2] — 2026-12-01
 
 The Windows release of 1.7.1's fixes, and an update fix for copies started
 through a junction, as Scoop starts them.
