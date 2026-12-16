@@ -4,7 +4,7 @@ All notable changes to PingerPlot are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.8.0] — 2026-12-16
 
 What PingerPlot does when a destination stops answering, gets lossy or was
 never answering. A review on 2026-12-16 ran the engine against simulated
@@ -1310,6 +1310,7 @@ have relied on — see **Changed** before comparing old exports with new ones.
 
 - Initial public release.
 
+[1.8.0]: https://github.com/jamesccupps/PingerPlot/releases/tag/v1.8.0
 [1.7.2]: https://github.com/jamesccupps/PingerPlot/releases/tag/v1.7.2
 [1.7.1]: https://pypi.org/project/pingerplot/1.7.1/
 [1.7.0]: https://github.com/jamesccupps/PingerPlot/releases/tag/v1.7.0
