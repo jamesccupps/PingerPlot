@@ -15,7 +15,7 @@ import tkinter as tk
 from tkinter import ttk
 from typing import List, Optional, Tuple
 
-from . import history, investigate, locating, places
+from . import history, investigate, locating, places, sharedhops
 from .gui_charts import fmt_ms
 from .locating import Where
 
@@ -36,9 +36,11 @@ def network(address: Optional[str], geo) -> str:
     return info.network() if info is not None else ""
 
 
-def facts(address: Optional[str], hostname: Optional[str], where: Where) -> List[Tuple[str, str]]:
+def facts(address: Optional[str], hostname: Optional[str], where: Where,
+          shared: int = 0) -> List[Tuple[str, str]]:
     """Every known fact about the router, as (label, value) rows. ``where``
-    is its location (locating.Locator.where)."""
+    is its location (locating.Locator.where); ``shared``, how many targets
+    share this hop's probe (Monitor.shared_hops), when more than one."""
     rows: List[Tuple[str, str]] = [("Address", address or "no reply")]
     rows.append(("Hostname", hostname or ("looking it up…" if hostname is None and address else "none")))
     hint, info = where.place, where.info
@@ -58,6 +60,12 @@ def facts(address: Optional[str], hostname: Optional[str], where: Where) -> List
     elif address:
         rows.append(("Location, from the IP database",
                      "not looked up (a private address, or lookups are off or pending)"))
+    if shared > 1:
+        # Its numbers here come from probes other targets sent too: say so,
+        # or a loss at this hop reads as this target's alone.
+        rows.append(("Probed", f"once for the {shared} targets that go through it, not by each "
+                               f"(each still probes it itself every {sharedhops.SELF_CHECK_ROUNDS}th "
+                               "round)"))
     return rows
 
 
@@ -80,8 +88,10 @@ class HopDetails(tk.Toplevel):
         grid.pack(fill="x", pady=(S(8), 0))
         grid.columnconfigure(1, weight=1)
         locator = app._locator(target)
+        mon = app._monitors.get(target)
+        shared = mon.shared_hops().get(ttl, 0) if mon is not None else 0
         for i, (label, value) in enumerate(facts(address, hostname,
-                                                 locator.where(address, hostname, ttl=ttl))):
+                                                 locator.where(address, hostname, ttl=ttl), shared)):
             ttk.Label(grid, text=label, style="Muted.TLabel").grid(row=i, column=0, sticky="nw",
                                                                    padx=(0, S(12)), pady=S(2))
             ttk.Label(grid, text=value, wraplength=S(430), justify="left").grid(

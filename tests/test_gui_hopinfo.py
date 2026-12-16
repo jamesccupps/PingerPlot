@@ -87,6 +87,14 @@ def test_details_for_a_router_not_yet_looked_up():
     assert "not looked up" in rows["Location, from the IP database"]
 
 
+def test_details_say_when_the_hops_probe_is_shared():
+    where = Locator(_geo()).where(PUBLIC, CHICAGO_NAME)
+    rows = dict(gui_hopinfo.facts(PUBLIC, CHICAGO_NAME, where, shared=25))
+    assert rows["Probed"].startswith("once for the 25 targets that go through it")
+    assert "Probed" not in dict(gui_hopinfo.facts(PUBLIC, CHICAGO_NAME, where, shared=1))
+    assert "Probed" not in dict(gui_hopinfo.facts(PUBLIC, CHICAGO_NAME, where))
+
+
 # --- in the window ----------------------------------------------------------------
 
 class _Mon:
@@ -246,3 +254,25 @@ def test_details_ask_about_routers_only_with_lookups_on(app, monkeypatch):
         assert seen_at_the_hop <= app.geo._seen
     finally:
         app.geo.stop()
+
+
+def test_the_details_window_says_how_many_targets_share_the_hop(app):
+    from pingerplot.monitor import Monitor
+    mon = Monitor()
+    mon.shared_hops = lambda: {3: 25}
+    app._monitors["svc.example.com"] = mon
+    try:
+        win = gui_hopinfo.HopDetails(app, "svc.example.com", 3, "198.51.100.1", CHICAGO_NAME)
+        try:
+            texts = [w.cget("text") for w in win.winfo_children()[0].winfo_children()[1].winfo_children()]
+            assert "Probed" in texts and any(t.startswith("once for the 25 targets") for t in texts)
+        finally:
+            win.destroy()
+        win = gui_hopinfo.HopDetails(app, "svc.example.com", 2, "198.51.100.1", CHICAGO_NAME)
+        try:
+            texts = [w.cget("text") for w in win.winfo_children()[0].winfo_children()[1].winfo_children()]
+            assert "Probed" not in texts
+        finally:
+            win.destroy()
+    finally:
+        del app._monitors["svc.example.com"]
