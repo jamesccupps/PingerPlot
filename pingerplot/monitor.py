@@ -300,6 +300,10 @@ class Monitor:
         self._rotate_retry_at = 0.0  # monotonic time before which not to retry a rollover
         self._rotate_failing = False
         self._round = 0   # 0 = initial trace; 1,2,3… = monitoring rounds
+        # Goes up whenever the hops' data changes: what a redraw waits for
+        # (model.draw_version). Not _round, which goes up when a round
+        # starts, a reply timeout before its results are in.
+        self.data_version = 0
         self.alert_enabled = True
         self.alert_loss_pct = 20.0
         self.alert_latency_ms = 250.0
@@ -452,6 +456,7 @@ class Monitor:
             self._generation += 1
             gen = self._generation
             self._hops = []
+            self.data_version += 1
             self._routes = RouteTracker()
             self._recorded_route = None
             self._dns_check = None
@@ -699,6 +704,7 @@ class Monitor:
             self.dscp = _cfg("dscp", int, self.dscp, 0, 63)
             self.source_ip = opt_str(cfg.get("source_ip")) or ""
             self._hops = hops
+            self.data_version += 1
             self._events.clear()
             self._events.extend(events)
             self._event_seq = max((e.seq + 1 for e in events), default=0)
@@ -1119,6 +1125,7 @@ class Monitor:
                 return 0
             self.target_ip = new
             self._hops = []
+            self.data_version += 1
             self._routes = RouteTracker()
             self._recorded_route = None
             self.reached_target = False
@@ -1210,6 +1217,7 @@ class Monitor:
                 return
             hop = self._ensure_hop(ttl)
             hop.record(r.rtt_ms, r.address, r.status)
+            self.data_version += 1
             handle = self._rec_runs.get(gen)
         if self.recorder is not None:
             self.recorder.probe(handle, time.time(), self._round, ttl, r.address, r.rtt_ms, r.status)

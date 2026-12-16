@@ -394,9 +394,12 @@ def draw_version(active_name, monitor, selected_ttl, theme, geo_count: int):
     Here rather than in gui.py so it is testable on any platform, like the
     other pure presentation helpers below.
     """
-    return (active_name,
-            getattr(monitor, "_round", -1) if monitor is not None else -1,
-            selected_ttl, theme, geo_count)
+    # The monitor's data version: it moves when results are recorded. The
+    # round number moves when a round *starts*, up to a reply timeout before
+    # its results land, so a redraw keyed on it drew the previous round and
+    # the graph ran one behind the table (and stayed behind through a pause).
+    version = getattr(monitor, "data_version", getattr(monitor, "_round", -1))
+    return (active_name, version if monitor is not None else -1, selected_ttl, theme, geo_count)
 
 
 # --- CSV hardening ---------------------------------------------------------

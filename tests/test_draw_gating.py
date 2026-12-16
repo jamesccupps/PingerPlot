@@ -98,3 +98,17 @@ def test_monitor_round_is_read_through_getattr_not_assumed():
     """draw_version is handed whatever the GUI has, including the placeholder
     Monitor used when no target is selected."""
     assert draw_version("x", Monitor(), None, "dark", 0)[1] == 0
+
+
+def test_the_key_moves_when_results_are_recorded_not_when_a_round_starts():
+    """The graph ran one round behind the hop table: the key was the round
+    number, which goes up when a round starts, and the round's results land
+    a reply timeout later. After Pause it stayed a sample short for good."""
+    from pingerplot import icmp
+    m = Monitor()
+    m._generation = 1
+    before = _v(monitor=m)
+    m._round += 1                       # a round starts: nothing new to draw yet
+    assert _v(monitor=m) == before
+    m._apply_probe(1, icmp.PingResult(icmp.IP_SUCCESS, 5.0, "203.0.113.9", True), 1)
+    assert _v(monitor=m) != before      # its results are in: draw
