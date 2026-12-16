@@ -40,6 +40,7 @@ from typing import Optional
 
 from .icmp import (
     ERROR_INVALID_NETNAME,
+    IP_DEST_HOST_UNREACHABLE,
     IP_REQ_TIMED_OUT,
     IP_SUCCESS,
     IP_TTL_EXPIRED_TRANSIT,
@@ -77,6 +78,17 @@ def _set_tos(sock: socket.socket, tos: int) -> None:
         sock.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, int(tos) & 0xFF)
     except OSError:
         pass
+
+
+def _refused_by(responder: str) -> PingResult:
+    """A box that isn't the target answered "destination unreachable" (a
+    firewall refusing to forward, usually). It answers that for every probe
+    that gets as far as it, whatever the TTL, so it is not the router at this
+    hop: recorded as one (as it was), a path through it listed that firewall
+    at every deeper hop with 0% loss while the target was unreachable. The
+    probe is lost; the address says who refused, and the engine names it in
+    Events."""
+    return PingResult(IP_DEST_HOST_UNREACHABLE, None, responder, False)
 
 
 def _tcp_reach(err: int, rtt: float, dest_ip: str) -> PingResult:
@@ -292,9 +304,9 @@ def probe(
                     rtt = (time.perf_counter() - start) * 1000.0
                     if kind == "dest" and responder == dest_ip:
                         result = PingResult(IP_SUCCESS, rtt, responder, True)   # reached the target
+                    elif kind == "dest":
+                        result = _refused_by(responder)
                     else:
-                        # TTL-exceeded router, or an unreachable from a mid-path
-                        # firewall (not the target) — a responding hop, not the end.
                         result = PingResult(IP_TTL_EXPIRED_TRANSIT, rtt, responder, False)
                     break
             if mode == "tcp" and (w or x):
@@ -447,6 +459,8 @@ def probe_path(
                     rtt = (now - senders[ttl][1]) * 1000.0
                     if kind == "dest" and responder == dest_ip:
                         settle(ttl, PingResult(IP_SUCCESS, rtt, responder, True))
+                    elif kind == "dest":
+                        settle(ttl, _refused_by(responder))
                     else:
                         settle(ttl, PingResult(IP_TTL_EXPIRED_TRANSIT, rtt, responder, False))
             if mode == "tcp" and (w or x):

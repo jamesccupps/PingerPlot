@@ -75,7 +75,9 @@ class Hop:
 
     def record(self, rtt: Optional[float], address: Optional[str], status: int) -> None:
         self.last_status = status
-        if address and address != self.address:
+        # An answer with no round trip is some router's "destination
+        # unreachable": that router isn't this hop's, and the probe was lost.
+        if address and rtt is not None and address != self.address:
             # Path changed under this TTL (load balancing / reroute): adopt the
             # new responder and re-resolve its name.
             self.address = address

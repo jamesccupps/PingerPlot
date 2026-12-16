@@ -58,6 +58,12 @@ _STATUS_TEXT = {
 }
 
 
+# A router saying the destination can't be reached. It comes with that
+# router's address, which is not the address of the hop the probe was for.
+UNREACHABLE = frozenset((IP_DEST_NET_UNREACHABLE, IP_DEST_HOST_UNREACHABLE,
+                         IP_DEST_PROT_UNREACHABLE, IP_DEST_PORT_UNREACHABLE))
+
+
 def status_text(status: int) -> str:
     return _STATUS_TEXT.get(status, f"status {status}")
 

@@ -235,3 +235,38 @@ def test_first_contact_does_not_overshoot_when_a_nearer_reply_is_lost():
     path.attach(sim.m)
     sim.rounds(1)                           # the third missed round: the search runs
     assert sim.route_len == 12, sim.events()
+
+
+def test_a_router_reporting_unreachable_is_not_the_destination_moving():
+    # The destination dies and the router before it answers "host
+    # unreachable" for it. That used to relabel the destination's row with
+    # the router, log "Route changed at hop 5", and make the loss alert wait
+    # for a whole new window: it fired at round 20, not round 4.
+    path = SimPath(5)
+    sim = Sim(path, alert_loss_pct=20.0, alert_window=20).rounds(30)
+    path.down, path.unreachable_from = True, 4
+    sim.rounds(4)
+    assert sim.alerting(), "the alert waited"
+    sim.rounds(30)
+    hops, *_ = sim.m.snapshot()
+    assert hops[4].address == TARGET
+    assert sim.events("route") == []
+    assert sim.events("warn") == [f"{router(4)} reports that {TARGET} can't be reached (host unreachable)"]
+    path.down = False                       # back: the next time is told again
+    sim.rounds(5)
+    path.down = True
+    sim.rounds(5)
+    assert len(sim.events("warn")) == 2
+
+
+def test_a_trace_ends_at_a_router_that_reports_unreachable():
+    # It answers that for every deeper TTL, so the trace listed it at each
+    # of them: 30 hops, 28 of them the same router.
+    path = SimPath(12)
+    path.down, path.unreachable_from = True, 3
+    sim = Sim(path)
+    assert sim.route_len == 3
+    hops, *_ = sim.m.snapshot()
+    assert [h.address for h in hops] == [router(1), router(2), router(3)]
+    assert sim.events("warn") == [f"{router(3)} reports that {TARGET} can't be reached (host unreachable)"]
+    assert max(path.sent) == 4, "the trace stopped at the first unreachable"

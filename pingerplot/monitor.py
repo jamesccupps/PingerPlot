@@ -301,6 +301,7 @@ class Monitor:
         self._grow_votes = 0    # searches in a row that found the destination farther out
         self._search_at = UNREACHED_BEFORE_GROW   # the missed-round count the next search waits for
         self._router_seen = False   # a router answered at the destination's TTL, and was acted on
+        self._told_unreachable: Optional[str] = None   # the router last named as reporting "unreachable"
 
         self._lock = threading.RLock()
         self._thread: Optional[threading.Thread] = None
@@ -1136,7 +1137,7 @@ class Monitor:
         self._log_probe(ttl, r)
         if r.reached:
             self.reached_target = True
-        if r.address:
+        if r.responded:
             self._maybe_resolve(ttl, r.address)
 
     def _trace(self, gen: int) -> int:
@@ -1151,11 +1152,16 @@ class Monitor:
                 break
             r = self._do_probe(ttl)
             self._apply_probe(ttl, r, gen)
-            if r.address:
+            if r.responded:
                 deepest = ttl
-            self._set_status(f"Tracing route... hop {ttl}: {r.address or '*'}", gen)
+            self._set_status(f"Tracing route... hop {ttl}: {(r.responded and r.address) or '*'}", gen)
             if r.reached:
                 reached_ttl = ttl
+                break
+            if self._unreachable(r):
+                # Every deeper TTL gets the same answer from the same router:
+                # carrying on listed it at each of them, to max_hops.
+                self._note_unreachable(r)
                 break
 
         route_len = reached_ttl or deepest
@@ -1243,9 +1249,10 @@ class Monitor:
 
         if self._alive(gen):
             for change in self._routes.observe(
-                    {ttl: (results[ttl].address if ttl in results else None)
+                    {ttl: (results[ttl].address if ttl in results and results[ttl].responded else None)
                      for ttl in range(1, route_len + 1)}):
                 self._log_event("route" if change.kind == "reroute" else "info", change.text)
+            self._note_unreachable(results.get(route_len))
 
         if min_reached is not None:
             self._found()
@@ -1293,6 +1300,21 @@ class Monitor:
         self._grow_votes = 0
         self._search_at = UNREACHED_BEFORE_GROW
         self._router_seen = False
+        self._told_unreachable = None
+
+    @staticmethod
+    def _unreachable(r: Optional[icmp.PingResult]) -> bool:
+        return r is not None and bool(r.address) and r.status in icmp.UNREACHABLE
+
+    def _note_unreachable(self, r: Optional[icmp.PingResult]) -> None:
+        """Say which router reports the destination unreachable: once, until
+        it answers again or another router says so. That router is not the
+        hop's own, so the hop table doesn't show it; this is where it's named."""
+        if not self._unreachable(r) or r.address == self._told_unreachable:
+            return
+        self._told_unreachable = r.address
+        self._log_event("warn", f"{r.address} reports that {self.target_input} can't be reached "
+                                f"({icmp.status_text(r.status)})")
 
     def _shrink_route(self, old_len: int, new_len: int, gen: int) -> int:
         with self._lock:

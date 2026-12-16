@@ -96,10 +96,12 @@ def test_parallel_round_prefers_the_captured_router(capture, monkeypatch):
     assert named, f"no TTL kept the router's identity: {res}"
 
 
-def test_a_blocking_firewall_is_still_reported_as_a_responding_hop(capture, monkeypatch):
+def test_a_blocking_firewall_is_named_but_is_not_the_hop(capture, monkeypatch):
     """An administratively-prohibited unreachable from a box that is not the
-    target is a hop that answered, not the end of the path — the case most
-    likely to produce this race in the field."""
+    target -- the case most likely to produce this race in the field. Its
+    address is kept (who refused is the point), but it is not this TTL's
+    router: it answers the same for every probe that gets as far as it, and
+    recorded as a responding hop it filled every deeper row with 0% loss."""
     capture.install(monkeypatch, tcpudp)
     stub = SimultaneousReady(capture, itype=ICMP_DEST_UNREACH, router="10.0.0.99")
     monkeypatch.setattr(tcpudp.select, "select", stub)
@@ -108,7 +110,8 @@ def test_a_blocking_firewall_is_still_reported_as_a_responding_hop(capture, monk
 
     assert r.address == "10.0.0.99"
     assert not r.reached, "a mid-path firewall is not the destination"
-    assert r.status == icmp.IP_TTL_EXPIRED_TRANSIT
+    assert r.status == icmp.IP_DEST_HOST_UNREACHABLE and r.rtt_ms is None
+    assert not r.responded, "nor a router answering at this hop"
 
 
 def test_the_socket_error_still_decides_when_nothing_was_captured(monkeypatch):
