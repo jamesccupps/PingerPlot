@@ -160,7 +160,7 @@ class SharedHops:
                     return r, entry.sent_wall
         sent, wall = self._clock(), self._wall()
         r = send()
-        self._offer(member, key, r, sent, wall)
+        self._offer(member, key, address, r, sent, wall, max_age)
         return r, None
 
     def sharers(self, key: Hashable) -> int:
@@ -200,13 +200,15 @@ class SharedHops:
             entry.result = result
             entry.done.set()
 
-    def _offer(self, member: Member, key: Hashable, result: icmp.PingResult,
-               sent: float, sent_wall: float) -> None:
-        """A probe a monitor sent itself becomes the key's latest, unless one
-        is out (others are waiting on it) or a later one is in. Sent in the
-        same tick counts as later: before Python 3.13 Windows' monotonic
-        clock moves in 15.6 ms steps, and a follower's own probe after an
-        abandoned one was dropped for having the same time."""
+    def _offer(self, member: Member, key: Hashable, address: str, result: icmp.PingResult,
+               sent: float, sent_wall: float, max_age: float) -> None:
+        """A probe a monitor sent itself becomes the key's latest when the
+        latest is no use: abandoned, not that router's answer, or too old for
+        this monitor (``max_age``). Not while one is out (others are waiting
+        on it), not over a later one, and not over a fresh one: a target's
+        own check goes out beside the probe for everyone, and finding a
+        rate-limited router's replies used up by it, its loss put in place
+        of that answer read as loss on every target that took it."""
         with self._lock:
             if member not in self._members:
                 return
@@ -214,7 +216,9 @@ class SharedHops:
             entry = self._entries.get(key)
             if entry is not None and not entry.done.is_set():
                 return
-            if entry is not None and entry.result is not None and entry.sent > sent:
+            if entry is not None and entry.result is not None and (
+                    entry.sent > sent or (usable(entry.result, address)
+                                          and self._clock() - entry.sent <= max_age)):
                 return
             self._entries[key] = _Entry(member, sent, sent_wall, result)
 

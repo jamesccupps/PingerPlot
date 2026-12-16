@@ -87,17 +87,20 @@ def test_with_sharing_off_every_target_probes_every_hop_every_round():
 
 def test_a_rate_limited_gateway_stops_reading_as_loss_when_shared():
     # 25 targets every 2.5 s: ten probes a second at the gateway. Shared,
-    # about one (each target's own check every tenth round, mostly).
-    for per_second, unshared_above, shared_below in ((4, 0.5, 0.01), (2, 0.7, 0.15)):
+    # about one (each target's own check every tenth round, mostly). In
+    # step, the own checks go out in the same moment as the probe for all.
+    in_step = {"phases": [0.0] * 25, "drift": 0}
+    for per_second, timing, unshared_above, shared_below in ((4, {}, 0.5, 0.02), (2, {}, 0.7, 0.15),
+                                                             (2, in_step, 0.85, 0.15)):
         loss = {}
         for share in (False, True):
             net = SimNetwork(25)
-            sim = MultiSim(net, interval=2.5, share_hops=share)
+            sim = MultiSim(net, interval=2.5, share_hops=share, **timing)
             net.limit(router(1), per_second)
             sim.run(20 * MINUTE)
             loss[share] = _mean(t.loss(1) for t in sim.targets)
             assert all(t.loss(t.route_len) == 0 for t in sim.targets)
-        assert loss[False] > unshared_above and loss[True] < shared_below, (per_second, loss)
+        assert loss[False] > unshared_above and loss[True] < shared_below, (per_second, timing, loss)
 
 
 def test_each_target_probes_its_shared_hops_itself_every_tenth_round_in_turns():

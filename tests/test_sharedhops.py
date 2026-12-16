@@ -129,6 +129,20 @@ def test_a_probe_a_target_sent_itself_is_offered_to_the_others(broker, clock):
     assert ask(broker, b, Sender()) == (hop(), 6000.0)
 
 
+def test_a_targets_own_probe_does_not_replace_a_fresh_answer(broker, clock):
+    # Sent beside the probe for everyone, a target's own check finds a
+    # rate-limited gateway's replies used up: that loss must not become
+    # every target's.
+    a, b, c, d = (broker.register(1, 2.5, 1.0) for _ in range(4))
+    ask(broker, a, Sender())
+    clock.t += 0.1
+    assert ask(broker, b, Sender(LOST), own=True) == (LOST, None)
+    assert ask(broker, c, Sender()) == (hop(), 6000.0), "a's answer"
+    clock.t += 2.3                              # a's is too old now
+    ask(broker, b, Sender(LOST), own=True)
+    assert ask(broker, d, Sender()) == (LOST, 6002.4), "b's loss, then: the latest there is"
+
+
 def test_a_monitor_that_left_shares_nothing(broker, clock):
     a, b = broker.register(1, 2.5, 1.0), broker.register(1, 2.5, 1.0)
     broker.unregister(a)
