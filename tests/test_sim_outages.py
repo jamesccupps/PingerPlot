@@ -41,3 +41,23 @@ def test_a_sustained_loss_alert_is_raised_and_cleared():
     path.down = False
     sim.rounds(40)
     assert not sim.alerting() and len(sim.events("clear")) == 1
+
+
+def test_the_loss_alert_outlasts_the_sample_window():
+    # A hop keeps 600 samples. Once every one of them was a lost probe, the
+    # alert cleared itself and sent "recovered" with the target still down.
+    path = SimPath(5)
+    sim = Sim(path, alert_loss_pct=20.0, alert_window=20).rounds(30)
+    path.down = True
+    sim.rounds(700)
+    assert sim.alerting(), sim.events()[-3:]
+    assert sim.events("clear") == []
+
+
+def test_a_destination_that_never_answered_still_gets_no_alert():
+    # The rule the flag exists for: a target that ignores pings must not
+    # alarm, however long it is watched.
+    path = SimPath(5)
+    path.down = True
+    sim = Sim(path, alert_loss_pct=20.0, alert_window=20).rounds(700)
+    assert not sim.m.reached_target and sim.events("alert") == []

@@ -1295,7 +1295,12 @@ class Monitor:
             # loss. A responder change therefore restarts the "enough history
             # to call it sustained" wait below.
             sent_window = min(self.alert_window, dest.sent, dest.since_change)
-            ever = dest.received
+            # Has it ever answered: a destination that never has is one that
+            # ignores pings, and gets no alert. Asked of the hop, not of its
+            # sample window (`received`): 600 lost probes in a row emptied
+            # the window of replies, and the alert for a target that had been
+            # down for half an hour cleared itself as "recovered".
+            ever = dest.answered
             # One pass for all three: the MOS alert needs jitter as well, and
             # the E-model wants latency, jitter and loss from the same window.
             r_loss, r_avg, r_jitter = dest.recent_stats(self.alert_window)
@@ -1314,7 +1319,7 @@ class Monitor:
         if sent_window < self.alert_window:
             return  # not enough history yet to call anything "sustained"
 
-        loss_active = ever > 0 and self.alert_loss_pct > 0 and r_loss >= self.alert_loss_pct
+        loss_active = ever and self.alert_loss_pct > 0 and r_loss >= self.alert_loss_pct
         self._set_alert(
             (ttl, "loss"),
             loss_active,
@@ -1334,7 +1339,7 @@ class Monitor:
         # threshold. Note the direction: 1.0-5.0, and *lower* is worse, so this
         # one fires at or BELOW its threshold. Gated on ever > 0 like the loss
         # alert — a destination that has never answered has no score to judge.
-        r_mos = mos(r_avg, r_jitter, r_loss) if ever > 0 else None
+        r_mos = mos(r_avg, r_jitter, r_loss) if ever else None
         mos_active = self.alert_mos > 0 and r_mos is not None and r_mos <= self.alert_mos
         self._set_alert(
             (ttl, "mos"),

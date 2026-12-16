@@ -64,6 +64,10 @@ class Hop:
         # held this TTL before a reroute -- its rate-limited TTL-exceeded
         # replies read as the destination's packet loss.
         self.since_change = 0
+        # Whether anything has ever answered here, for as long as this hop
+        # has existed. Not `received`: that counts the sample window, which
+        # holds no reply at all once an outage has outlasted it.
+        self.answered = False
         # Each router's own best round trip. The window's best spans every
         # router that held this TTL; a location check needs the router's own
         # (locating.py), or one quick router vouches for a slow one.
@@ -77,6 +81,8 @@ class Hop:
             self.address = address
             self.hostname = None
             self.since_change = 0
+        if rtt is not None:
+            self.answered = True
         if address and rtt is not None:
             known = self.best_by_addr.get(address)
             if known is None or rtt < known:
@@ -290,6 +296,7 @@ def hop_from_session(hd, max_history: Optional[int] = None) -> Optional[Hop]:
         # attributed to the address the file names.
         hop.since_change = len(hop.samples)
         rtts = [s.rtt for s in hop.samples if s.rtt is not None]
+        hop.answered = bool(rtts)
         if hop.address and rtts:
             hop.best_by_addr[hop.address] = min(rtts)
         return hop
