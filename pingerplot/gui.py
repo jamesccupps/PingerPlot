@@ -52,11 +52,12 @@ MAX_EVENT_ROWS = 1000      # the Events view keeps what the monitor keeps
 # every theme change, so draw code that reads COLORS at call time follows.
 COLORS: Dict[str, str] = {}
 
+ADDRESS_WIDTH = 118        # holds an IPv4 address; _fit_address widens it for IPv6
+
 # Only Hostname stretches (and shrinks): the numbers keep their width, so all
 # ten columns fit the detail pane at the window's minimum size. Worst and
 # Jitter were 56 px; 50 holds their headings and values, and the 12 px went
 # to Median and 95th.
-ADDRESS_WIDTH = 118        # an IPv4 address; _fit_address widens it for IPv6
 COLUMNS = [
     ("ttl", "Hop", 44, "center"),
     ("address", "Address", ADDRESS_WIDTH, "w"),
