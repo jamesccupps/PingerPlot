@@ -27,10 +27,11 @@ import os
 import threading
 import time
 import tkinter as tk
+from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Dict, List, Optional
 
-from . import gui_hopinfo, history, investigate, locating
+from . import gui_hopinfo, history, investigate, locating, settings
 from .gui_charts import fmt_ms, nice_max
 from .gui_widgets import Nav, fit_columns, side_scroll
 from .model import csv_safe
@@ -922,7 +923,10 @@ def export(what: str, target: str, since: float, until: float, path: str,
     formula is defanged. Rows are written as they're read, so memory stays
     flat however many there are; ``progress(n)`` hears every
     EXPORT_PROGRESS_EVERY rows. The file only takes ``path``'s name once it's
-    whole: a failed export leaves no half file behind."""
+    whole: a failed export leaves no half file behind. It is written to
+    ``path.part`` first, never through a link someone planted under that
+    name (settings.open_temp, which raises LinkRefused and leaves the link
+    be): run as administrator, PingerPlot wrote wherever it pointed."""
     if what == "events":
         header = ["time", "iso_time", "kind", "text"]
     elif what == "minutes":
@@ -932,11 +936,12 @@ def export(what: str, target: str, since: float, until: float, path: str,
         header = ["time", "iso_time", "round", "hop", "router", "rtt_ms", "status"]
     else:
         raise ValueError(f"nothing called {what!r} to export")
-    reader = history.Reader(folder)
     part = path + ".part"
+    fd = settings.open_temp(Path(part))
+    reader = history.Reader(folder)
     n = 0
     try:
-        with open(part, "w", encoding="utf-8", newline="") as fh:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
             w = csv.writer(fh)
             w.writerow(["# PingerPlot history", csv_safe(target), _iso(since), _iso(until)])
             w.writerow(header)

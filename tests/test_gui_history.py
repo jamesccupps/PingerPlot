@@ -209,6 +209,29 @@ def test_export_writes_each_kind_and_defangs_formulas(tmp_path):
         export("everything", "svc.example.com", t0, now, str(tmp_path / "x.csv"), folder=folder)
 
 
+def test_export_is_never_written_through_a_planted_link(tmp_path, monkeypatch):
+    """Run as administrator, PingerPlot wrote the export wherever a link
+    planted as its .part file pointed, then renamed the link into place."""
+    import os
+    from pingerplot import settings
+    folder = tmp_path / "h"
+    now = time.time()
+    t0 = _record(now, folder)
+    monkeypatch.setattr(settings, "_links_reported", set(), raising=False)
+    victim = tmp_path / "victim.txt"
+    victim.write_text("not PingerPlot's to overwrite\n", encoding="utf-8")
+    part = tmp_path / "events.csv.part"
+    try:
+        os.symlink(victim, part)
+    except (OSError, NotImplementedError) as exc:       # Windows without Developer Mode
+        pytest.skip(f"can't make a file symlink here: {exc}")
+    with pytest.raises(settings.LinkRefused):
+        export("events", "svc.example.com", t0, now, str(tmp_path / "events.csv"), folder=folder)
+    assert victim.read_text(encoding="utf-8") == "not PingerPlot's to overwrite\n"
+    assert os.path.islink(part), "left where it is, for whoever looks into it"
+    assert not (tmp_path / "events.csv").exists()
+
+
 def test_export_runs_off_the_window_thread(page, app, tmp_path, monkeypatch):
     """A week of every probe is millions of rows: the window must not wait
     for them (2026-11 review: 18 s frozen, 2 GB)."""
