@@ -77,9 +77,21 @@ def _set_tos(sock: socket.socket, tos: int) -> None:
     if not tos:
         return
     try:
-        sock.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, int(tos) & 0xFF)
-    except OSError:
+        if sock.family == socket.AF_INET6:
+            # The traffic class, IPv6's ToS byte; Windows numbers it too.
+            sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_TCLASS, int(tos) & 0xFF)
+        else:
+            sock.setsockopt(socket.IPPROTO_IP, socket.IP_TOS, int(tos) & 0xFF)
+    except (OSError, AttributeError):   # AttributeError: no IPV6_TCLASS here
         pass
+
+
+def _set_hops(sock: socket.socket, ttl: int) -> None:
+    """The probe's TTL, or for IPv6 its hop limit."""
+    if sock.family == socket.AF_INET6:
+        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_UNICAST_HOPS, int(ttl))
+    else:
+        sock.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, int(ttl))
 
 
 def _refused_by(responder: str) -> PingResult:
@@ -360,16 +372,21 @@ def probe(
     out of whichever interface the route table picks.
     """
     timeout = max(0.05, timeout_ms / 1000.0)
-    try:
-        cap: Optional[socket.socket] = _open_capture(local_ip)
-    except OSError:
-        cap = None
+    cap: Optional[socket.socket] = None
+    # No capture for IPv6 (the receive-all socket here is IPv4's): a TCP
+    # probe to the destination needs none, and the monitor refuses the
+    # modes that do.
+    if not inet.is_v6(dest_ip):
+        try:
+            cap = _open_capture(local_ip)
+        except OSError:
+            cap = None
 
     probe_sock = None
     try:
         fam = socket.SOCK_STREAM if mode == "tcp" else socket.SOCK_DGRAM
-        probe_sock = socket.socket(socket.AF_INET, fam)
-        probe_sock.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, int(ip_ttl))
+        probe_sock = socket.socket(inet.family(dest_ip), fam)
+        _set_hops(probe_sock, ip_ttl)
         _set_tos(probe_sock, tos)
         if mode == "tcp":
             _one_syn(probe_sock, timeout_ms)
@@ -380,12 +397,12 @@ def probe(
         start = time.perf_counter()
         if mode == "tcp":
             try:
-                probe_sock.connect_ex((dest_ip, port))
+                probe_sock.connect_ex(inet.sockaddr(dest_ip, port))
             except OSError:
                 pass
         else:
             try:
-                probe_sock.sendto(payload or b"\x00", (dest_ip, port))
+                probe_sock.sendto(payload or b"\x00", inet.sockaddr(dest_ip, port))
             except OSError:
                 pass
         src_port = probe_sock.getsockname()[1]
