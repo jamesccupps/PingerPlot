@@ -225,3 +225,26 @@ def test_the_map_claims_no_loss_for_a_destination_that_never_answered(app):
         del app._monitors["quiet.example.com"], app._past_routes["quiet.example.com"]
         app._active, app._shared_at = None, -1e9
         app.detail_nav.select("hops")
+
+
+def test_the_map_does_not_blame_a_city_a_name_only_seems_to_spell(app):
+    """The review's case: a server 1 ms away named sto1.dc.example.net, then
+    Boston and New York. The verdict read "starts in Stockholm, SE"."""
+    views = [V(ttl=1, address="192.0.2.1", hostname="sto1.dc.example.net", best_here=1.0, loss_pct=6.0,
+               avg=1.2, sent=100),
+             V(ttl=2, address="198.51.100.2", hostname="ae1.cr1.bos1.example.net", best_here=3.0,
+               loss_pct=6.0, avg=3.5, sent=100),
+             V(ttl=3, address="198.51.100.3", hostname="ae2.cr2.nyc2.example.net", best_here=9.0,
+               loss_pct=6.0, avg=9.9, sent=100)]
+    mon = app._monitors["near.example.com"] = _Running(views)
+    mon.routers = lambda: [(v.hostname, v.best_here) for v in views]
+    app._anchors_at = app._shared_at = -1e9
+    try:
+        app._fill_trouble(views, app._locator("near.example.com", views=views))
+        assert app.trouble_label.cget("text") == ("Loss reaching the destination starts at "
+                                                  "sto1.dc.example.net (hop 1, 6%).")
+        places = [app.trouble_tree.item(i, "values")[0] for i in app.trouble_tree.get_children()]
+        assert sorted(places) == ["Boston, US", "New York, US", "sto1.dc.example.net"]
+    finally:
+        del app._monitors["near.example.com"]
+        app._anchors_at = app._shared_at = -1e9

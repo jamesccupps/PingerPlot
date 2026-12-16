@@ -51,6 +51,25 @@ def test_details_say_why_the_databases_answer_is_left_out():
     assert why.endswith("The tables and the map leave it out.")
 
 
+def test_details_say_why_the_names_place_is_left_out():
+    """A name's place the round trips rule out: Details says so under the
+    name, as it does for a database answer, and doesn't call the name
+    "usually right" against the database."""
+    from pingerplot.locating import Anchor
+    boston = Anchor(42.36, -71.06, 3.0, "Boston", "ae1.cr1.bos1.example.net")
+    portland = GeoInfo(43.66, -70.26, "Portland", "Maine", "United States", "Example ISP", 64500, "")
+    where = Locator(_geo(**{PUBLIC: portland}), [boston]).where(PUBLIC, "sto1.dc.example.net", 1.0)
+    rows = gui_hopinfo.facts(PUBLIC, "sto1.dc.example.net", where)
+    labels = [k for k, _v in rows]
+    assert rows[labels.index("Where, from its name")][1].startswith("Stockholm, SE")
+    why = rows[labels.index("Where, from its name") + 1]
+    assert why[0] == "" and why[1].startswith("Not possible: it answers in 1 ms")
+    assert why[1].endswith("The tables and the map leave it out.")
+    assert ("Where, from the IP database", "Portland, Maine, United States") in rows
+    assert not any("disagree" in v for _k, v in rows)
+    assert where.text == "Portland, US"
+
+
 def test_one_metro_under_two_names_is_no_disagreement():
     def rows(name, info):
         return dict(gui_hopinfo.facts(PUBLIC, name, Locator(_geo(**{PUBLIC: info})).where(PUBLIC, name)))

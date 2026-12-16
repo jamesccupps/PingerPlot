@@ -88,6 +88,24 @@ def test_loss_from_a_first_hop_with_no_name_reads_as_it_does_on_the_map():
     m.shutdown()
 
 
+def test_the_alert_does_not_place_a_router_where_its_round_trip_rules_out():
+    """sto1.dc.example.net answers in 1 ms, ahead of routers in Boston (3 ms)
+    and New York (9 ms): the alert said the loss "starts in Stockholm, SE"."""
+    m = _monitor()
+    names = ("sto1.dc.example.net", "ae1.cr1.bos1.example.net", "ae2.cr2.nyc2.example.net")
+    hops = [Hop(1), Hop(2), Hop(3), Hop(4)]
+    for h, rtt in zip(hops, (1.0, 3.0, 9.0, 12.0)):
+        _record(h, ([rtt] * 3 + [None]) * 5, DEST if h.ttl == 4 else f"198.51.100.{h.ttl}")
+    for h, name in zip(hops, names):
+        h.hostname = name
+    m._hops = hops
+    verdict, rows = m._where(4)
+    assert verdict.startswith("Loss reaching the destination starts at sto1.dc.example.net (hop 1, 25%)")
+    assert "Stockholm" not in verdict and "Stockholm, SE" not in [r.place for r in rows]
+    assert {"Boston, US", "New York, US"} <= {r.place for r in rows}, "names that fit still place"
+    m.shutdown()
+
+
 def test_no_loss_is_claimed_while_the_destination_has_never_answered():
     m = _monitor()
     m.reached_target = False        # the hops end at the last router that answers

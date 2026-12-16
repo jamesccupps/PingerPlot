@@ -139,6 +139,59 @@ def test_a_name_without_coordinates_keeps_its_text_and_the_database_point():
     assert (w.text, w.source) == ("Portland", "ip")
 
 
+# A server a millisecond away whose name happens to hold a city's code, on a
+# path that goes on through Boston and New York.
+STO = "sto1.dc.example.net"
+NEAR_PATH = [(1, "192.0.2.1", STO, 1.0), (2, "198.51.100.2", "ae1.cr1.bos1.example.net", 3.0),
+             (3, "198.51.100.3", "ae2.cr2.nyc2.example.net", 9.0)]
+
+
+def _near_locator(geo=None):
+    return Locator(geo if geo is not None else _geo(),
+                   locating.anchors((host, best) for _t, _a, host, best in NEAR_PATH), NEAR_PATH)
+
+
+def test_a_place_read_from_a_name_is_left_out_when_the_round_trip_rules_it_out():
+    """It was drawn in Stockholm: only database answers were checked."""
+    loc = _near_locator()
+    assert sorted(a.city for a in loc.anchors) == ["Boston", "New York"], "the odd one out is no witness"
+    w = loc.where("192.0.2.1", STO, ttl=1)
+    assert (w.text, w.label, w.point, w.source) == ("", "", None, "")
+    assert str(w.place) == "Stockholm, SE", "Details still shows what the name said"
+    assert w.name_why.startswith("Not possible: it answers in 1 ms and ae1.cr1.bos1.example.net (Boston, "
+                                 "from its name) in 3 ms, so the two are within about 750 km")
+    assert w.name_why.endswith("and Stockholm is 6,024 km from Boston.") and w.why == ""
+    # The routers that agree with each other are still placed by their names.
+    assert loc.where("198.51.100.2", "ae1.cr1.bos1.example.net", ttl=2).source == "name"
+    assert loc.where("198.51.100.3", "ae2.cr2.nyc2.example.net", ttl=3).text == "New York, US"
+
+
+def test_a_name_ruled_out_leaves_the_database_to_answer_if_it_can():
+    portland = _info(43.66, -70.26, "Portland")
+    w = _near_locator(_geo(**{"192.0.2.1": portland})).where("192.0.2.1", STO, ttl=1)
+    assert (w.text, w.source, w.point) == ("Portland, US", "ip", (43.66, -70.26))
+    assert w.name_why.startswith("Not possible") and w.why == ""
+    # A database answer that can't be right either is left out as well, each with its reason.
+    w = _near_locator(_geo(**{"192.0.2.1": _info(*DENVER, "Denver")})).where("192.0.2.1", STO, ttl=1)
+    assert (w.text, w.point, w.source) == ("", None, "")
+    assert "Stockholm is" in w.name_why and "Denver is" in w.why
+
+
+def test_a_name_stands_without_a_round_trip_or_a_witness_against_it():
+    assert _near_locator().where("192.0.2.9", STO).source == "name", "no round trip of its own"
+    assert Locator(_geo()).where("192.0.2.1", STO, 1.0).source == "name", "no anchors"
+    # Two names that contradict only each other: no telling which is wrong.
+    two = NEAR_PATH[:2]
+    loc = Locator(_geo(), locating.anchors((host, best) for _t, _a, host, best in two), two)
+    assert loc.anchors == [] and loc.where("192.0.2.1", STO, ttl=1).source == "name"
+
+
+def test_a_locator_with_no_database_goes_by_names_alone():
+    loc = Locator(None, [NEW_YORK])
+    assert loc.where(DOC, "ae2.cr2.chcgil09.example.net", 30.0).text == "Chicago, US"
+    assert loc.where(DOC, "svc.example.com", 30.0).text == ""
+
+
 def test_a_hop_view_carries_its_own_routers_best_round_trip():
     hop = Hop(5)
     hop.record(4.0, "198.51.100.1", 0)        # one router, quick

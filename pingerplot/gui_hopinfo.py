@@ -4,9 +4,9 @@ which routers have answered at that hop lately.
 Two witnesses for "where": the router's DNS name (places.py), which for the
 backbone is usually right, and the IP database (geoip.py), which is usually
 right for the edges and often wrong for the backbone. The tables show the
-name's answer when there is one, else the database's unless the round trips
-rule it out (locating.py); the Details window shows both, each with its
-source, so a disagreement is visible rather than hidden.
+name's answer when there is one, else the database's, each unless the round
+trips rule it out (locating.py); the Details window shows both, each with
+its source, so a disagreement is visible rather than hidden.
 """
 from __future__ import annotations
 
@@ -44,11 +44,13 @@ def facts(address: Optional[str], hostname: Optional[str], where: Where) -> List
     hint, info = where.place, where.info
     if hint is not None:
         rows.append(("Where, from its name", f"{hint}  (the \"{hint.clue}\" in its name)"))
+        if where.name_why:
+            rows.append(("", f"{where.name_why} The tables and the map leave it out."))
     if info is not None:
         rows.append(("Where, from the IP database", info.place() or "not known"))
         if where.why:
             rows.append(("", f"{where.why} The tables and the map leave it out."))
-        if hint is not None and _disagree(hint, info):
+        if hint is not None and not where.name_why and _disagree(hint, info):
             rows.append(("", "The two disagree: for a carrier's router, the name is usually right."))
         rows.append(("Network", info.network() or "not known"))
         if info.org and info.org != info.isp:

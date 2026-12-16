@@ -1,5 +1,5 @@
-"""Where a router is: its name first, then the IP database, unless the round
-trips show that the database's answer can't be right.
+"""Where a router is: its name first, then the IP database, each unless the
+round trips show that its answer can't be right.
 
 The IP database is good for homes and offices and poor for the backbone
 (places.py says why): it puts a carrier's routers at its registered address,
@@ -11,6 +11,15 @@ triangle inequality), wherever this computer is. A database answer farther
 than that from a router whose name places it is impossible, and is left out:
 no point on the map, a blank cell, and Details says why. It is never replaced
 by a guess.
+
+A name gets the same check. Three letters that are a city's code are also
+just three letters: ``sto1.dc.example.net`` answering in 1 ms, on a path
+whose next routers are in Boston and New York, is not in Stockholm, and
+``den``, ``mad``, ``sea``, ``pit``, ``hel`` and ``mil`` all turn up in names
+that have nothing to do with a city. Such a name stops counting as a witness
+(anchors drops the one that contradicts the rest), and its place is then
+left out like a database answer, with the reason in Details; the database's
+answer for that router is used if it passes.
 
 Physics can't rule out much near this computer: from Maine, any reply slower
 than about 2 ms could come from Washington. So one judgement is added: a
@@ -145,11 +154,12 @@ class Where:
     point: Optional[Tuple[float, float]]    # where to draw it
     source: str                             # where the point came from: "name", "ip" or ""
     why: str = ""                           # why the database's answer was left out
+    name_why: str = ""                      # why the name's place was left out
 
     @property
     def text(self) -> str:
         """For a table cell."""
-        if self.place is not None:
+        if self.place is not None and not self.name_why:
             return str(self.place)
         if self.source != "ip":
             return ""
@@ -184,7 +194,7 @@ def path_of(views) -> List[Tuple[int, Optional[str], Optional[str], Optional[flo
 class Locator:
     """Locations for the routers of one path, checked against ``anchors``
     (from every path measured from here at about the same time). ``geo``
-    is the IP database (``.get(address)``)."""
+    is the IP database (``.get(address)``), or None to go by names alone."""
 
     def __init__(self, geo, found: Sequence[Anchor] = (), path=()) -> None:
         self.geo = geo
@@ -205,29 +215,42 @@ class Locator:
         if best is None and ttl in self._hops and self._hops[ttl].address == address:
             best = self._hops[ttl].best
         place = places.from_name(hostname)
-        info = self.geo.get(address) if address else None
+        info = self.geo.get(address) if address and self.geo is not None else None
         point = places.coords(place)
+        name_why = ""
         if point is not None:
-            return Where(place, info, point, "name")
+            # Physics only: a named neighbor is no better a witness than
+            # this name, so the neighbor judgement isn't applied to it.
+            name_why = self._impossible(point, place.city, best)
+            if not name_why:
+                return Where(place, info, point, "name")
         if info is None:
-            return Where(place, None, None, "")
+            return Where(place, None, None, "", name_why=name_why)
         why = self._doubt((info.lat, info.lon), info, best, ttl)
         if why:
-            return Where(place, info, None, "", why)
-        return Where(place, info, (info.lat, info.lon), "ip")
+            return Where(place, info, None, "", why, name_why)
+        return Where(place, info, (info.lat, info.lon), "ip", name_why=name_why)
 
     def view(self, v) -> Where:
         """A hop view's router."""
         return self.where(v.address, v.hostname, getattr(v, "best_here", None), v.ttl)
 
+    def _impossible(self, point, there: str, best) -> str:
+        """Why a router whose best round trip is ``best`` can't be at
+        ``point`` (called ``there``), or ""."""
+        a = ruled_out(point, best, self.anchors)
+        if a is None:
+            return ""
+        return (f"Not possible: it answers in {_ms(best)} ms and {a.router} ({a.city}, from its "
+                f"name) in {_ms(a.best)} ms, so the two are within about "
+                f"{reach_km(best, a.best):,.0f} km of each other, and {there} is "
+                f"{distance_km(point, a.point):,.0f} km from {a.city}.")
+
     def _doubt(self, point, info, best, ttl) -> str:
         there = info.city or info.country or "that place"
-        a = ruled_out(point, best, self.anchors)
-        if a is not None:
-            return (f"Not possible: it answers in {_ms(best)} ms and {a.router} ({a.city}, from its "
-                    f"name) in {_ms(a.best)} ms, so the two are within about "
-                    f"{reach_km(best, a.best):,.0f} km of each other, and {there} is "
-                    f"{distance_km(point, a.point):,.0f} km from {a.city}.")
+        why = self._impossible(point, there, best)
+        if why:
+            return why
         if ttl is None or not _usable(best) or self._inflated(ttl, best):
             return ""
         for t, n in self._named:

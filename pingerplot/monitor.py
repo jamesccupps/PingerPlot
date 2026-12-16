@@ -45,7 +45,7 @@ try:
 except ImportError:  # pragma: no cover - non-Windows
     winsound = None  # type: ignore[assignment]
 
-from . import __version__, history, icmp, places, tcpudp, trouble
+from . import __version__, history, icmp, locating, tcpudp, trouble
 from .routes import RouteTracker
 from .model import (DEFAULT_HISTORY, Event, Hop, HopView, Sample, hop_from_session, mos,
                     host_name, mos_label, opt_str, plausible_time)
@@ -1728,15 +1728,17 @@ class Monitor:
     def _where(self, route_len: int):
         """Where on the path the trouble is, for an alert: the Map's verdict
         (trouble.py) and its rows. Places come from routers' names alone, as
-        the IP database is the window's and the headless runner has none; a
+        the IP database is the window's and the headless runner has none,
+        checked against this path's round trips as the window checks them; a
         router whose name names no city stands for itself."""
         with self._lock:
             views = [HopView.of(h) for h in self._hops[:route_len]]
             reached = self.reached_target
+        where = locating.Locator(None, locating.anchors((v.hostname, v.best_here) for v in views),
+                                 locating.path_of(views))
 
         def label(v):
-            place = places.from_name(v.hostname)
-            return str(place) if place is not None else None    # rank names it
+            return where.view(v).text or None       # rank names what has no place
 
         rows = trouble.rank(views, label, reached)
         return trouble.verdict(rows, trouble.destination_silent(views, reached), quiet=True), rows
