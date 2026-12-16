@@ -382,3 +382,12 @@ def test_binding_to_an_address_the_machine_does_hold_still_works():
     r = icmp_posix.ping("127.0.0.1", ttl=64, timeout_ms=2000,
                         source_ip="127.0.0.1")
     assert r.reached and r.status == icmp.IP_SUCCESS
+
+
+@pytest.mark.parametrize("code", [9, 10, 13])
+def test_an_administratively_prohibited_unreachable_says_so(code):
+    """Network, host and communication administratively prohibited (RFC 792,
+    RFC 1812): a filter refused the probe, as ICMPv6's code 1 says."""
+    assert icmp_posix._status_for(ICMP_DEST_UNREACH, code) == icmp.ADMIN_PROHIBITED
+    got = icmp_posix.parse_errqueue(_sock_extended_err(ICMP_DEST_UNREACH, code, "192.0.2.9"))
+    assert icmp_posix._status_for(got[0], got[1]) in icmp.UNREACHABLE

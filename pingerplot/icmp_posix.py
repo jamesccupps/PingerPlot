@@ -118,6 +118,7 @@ _UNREACH_STATUS = {
     1: IP_DEST_HOST_UNREACHABLE,
     2: IP_DEST_PROT_UNREACHABLE,
     3: IP_DEST_PORT_UNREACHABLE,
+    9: ADMIN_PROHIBITED, 10: ADMIN_PROHIBITED, 13: ADMIN_PROHIBITED,   # a filter refused it
 }
 
 # ICMPv6 destination-unreachable codes, likewise. 5 (source address failed
