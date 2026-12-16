@@ -35,6 +35,8 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Optional
 
+from . import settings
+
 _URL = "https://ipwho.is/{ip}?fields=success,latitude,longitude,city,region,country,connection"
 _MIN_INTERVAL = 0.8   # seconds between requests (be polite to the free API)
 _MAX_BODY = 64 * 1024  # a location object is ~300 bytes; anything near this is wrong
@@ -204,11 +206,14 @@ class GeoResolver:
         with self._save_lock:
             try:
                 self._cache_path.parent.mkdir(parents=True, exist_ok=True)
-                with open(tmp, "w", encoding="utf-8") as fh:
+                # Never through a link planted as the temp file, like settings.json.
+                with os.fdopen(settings.open_temp(tmp), "w", encoding="utf-8") as fh:
                     json.dump({"version": 1, "hosts": hosts}, fh)
                 os.replace(tmp, self._cache_path)
                 self._last_save = time.monotonic()
                 return True
+            except settings.LinkRefused:
+                return False
             except (OSError, TypeError, ValueError):
                 try:
                     tmp.unlink()

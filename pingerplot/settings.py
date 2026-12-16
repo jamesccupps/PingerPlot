@@ -6,17 +6,22 @@ survive a restart instead of resetting every launch.
 
 Convenience, not critical state: a missing or unreadable file yields ``{}`` and
 a save failure is swallowed — the app must never fail to start (or to close)
-because of settings. Writes are atomic (temp file + ``os.replace``).
+because of settings. Writes are atomic (temp file + ``os.replace``), and the
+temp file is never a link someone planted (``open_temp``).
 """
 from __future__ import annotations
 
 import json
+import logging
 import os
 import sys
 from pathlib import Path
 
 APP_NAME = "PingerPlot"
 FILE_NAME = "settings.json"
+
+log = logging.getLogger("pingerplot.settings")
+_links_reported: set = set()
 
 
 PORTABLE_MARKER = "portable.txt"
@@ -53,6 +58,37 @@ def config_path() -> Path:
     return config_dir() / FILE_NAME
 
 
+class LinkRefused(OSError):
+    """The temp file's name is taken by a link or junction."""
+
+
+def open_temp(tmp: Path) -> int:
+    """Open ``tmp``, the file a save is written to before it is renamed into
+    place, new and empty and yours alone (0o600), and return its descriptor.
+
+    Never through a link. Run as administrator (which full TCP/UDP
+    traceroute needs), PingerPlot would otherwise write wherever a link
+    planted under this name points, and the rename would then leave the
+    saved file itself a link: the reason the history and the error log
+    refuse links too. Any program running as you can plant one in the
+    settings folder. A link or junction found here is refused and left
+    where it is (LinkRefused, reported once). A plain file left by an
+    interrupted save is replaced, and the file is created exclusively, so a
+    link planted between the check and the open isn't followed either."""
+    from .history import _is_link
+    if _is_link(tmp):
+        message = f"{tmp} is a link or junction, and PingerPlot won't write through one"
+        if message not in _links_reported:
+            _links_reported.add(message)
+            log.warning("%s", message)
+        raise LinkRefused(message)
+    try:
+        os.unlink(tmp)
+    except FileNotFoundError:
+        pass
+    return os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+
+
 def load() -> dict:
     """Return the saved settings, or ``{}`` if absent/unreadable/not a dict."""
     try:
@@ -74,6 +110,7 @@ def save(data: dict) -> bool:
 
     A failed write is a no-op: the temp file is removed rather than left behind
     forever, and os.replace never runs, so the previous settings survive.
+    Nothing is written through a link planted as the temp file (open_temp).
     """
     tmp = None
     try:
@@ -84,11 +121,12 @@ def save(data: dict) -> bool:
         # user read it.
         d.mkdir(mode=0o700, parents=True, exist_ok=True)
         tmp = d / (FILE_NAME + ".tmp")
-        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as fh:
+        with os.fdopen(open_temp(tmp), "w", encoding="utf-8") as fh:
             json.dump(data, fh, indent=2)
         os.replace(tmp, d / FILE_NAME)
         return True
+    except LinkRefused:
+        return False
     except (OSError, TypeError, ValueError):
         if tmp is not None:
             try:
