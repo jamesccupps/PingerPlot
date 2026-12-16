@@ -1903,6 +1903,8 @@ class App:
         self._apply_lookups()   # before the return: in the tray the Map isn't on screen
         if self.root.state() == "withdrawn":
             return              # in the tray: nothing on screen to update
+        if self.history_page is not None:
+            self.history_page.wake()     # its timer stops while the window is hidden
         self._feed_lookups()
         self._update_cards()
         views, status, target_ip, _target_input = self.monitor.snapshot()

@@ -1106,3 +1106,25 @@ def test_a_run_stays_on_its_route_when_an_older_one_widens_to_match(tmp_path, mo
     segs = db.execute("SELECT run, route, start - ? FROM segments ORDER BY run, start", (T0,)).fetchall()
     db.close()
     assert segs == [(1, 1, 0.0), (2, 2, 1.0)]
+
+
+def test_a_readers_query_can_be_stopped_from_another_thread(tmp_path):
+    """The History page stops a load it no longer wants (a year of minutes
+    takes many seconds) when another is asked for."""
+    import threading
+    rec = Recorder(tmp_path).start()
+    rec.close()
+    reader = Reader(tmp_path)
+    try:
+        stop = reader.interrupt
+        reader._conn()
+        threading.Timer(0.2, stop).start()
+        started = time.monotonic()
+        with pytest.raises(sqlite3.OperationalError):
+            reader._rows("WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c "
+                          "WHERE x < 10000000000) SELECT count(*) FROM c")
+        assert time.monotonic() - started < 5
+        reader.close()
+        stop()                                       # closed meanwhile: nothing to stop
+    finally:
+        reader.close()

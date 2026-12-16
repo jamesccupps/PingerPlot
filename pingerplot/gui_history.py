@@ -52,7 +52,8 @@ EVENT_KINDS = (("alert", "Alerts"), ("route", "Reroutes and moves"), ("warn", "W
                ("info", "Notes"), ("clear", "Cleared"))
 MAX_EVENT_ROWS = 2000
 SERIES_BUCKETS = 600        # points across the chart at most
-LIVE_REFRESH_MS = 30_000
+LIVE_REFRESH_MS = 30_000    # after a load ends, the next for a range up to now
+BUSY_AFTER_MS = 400         # a load that takes longer says so
 
 
 def _when(t: float, span: float) -> str:
@@ -79,6 +80,41 @@ def at_last_hop(end: Optional[investigate.End]) -> bool:
 
 def _hop_numbers(ttls) -> str:
     return f"hop {ttls[0]}" if len(ttls) == 1 else f"hops {ttls[0]} to {ttls[-1]}"
+
+
+def sync_tree(tree, rows, shown: dict) -> None:
+    """Make ``tree`` hold ``rows`` (iid, parent iid, insert options), in that
+    order, touching only what differs. Rebuilt at every refresh, the tables
+    lost their scroll position, the selection and which hops had been opened
+    or closed, every 30 s while they were being read. ``shown`` is what was
+    last put in each row (read back, Tk turns some values into numbers)."""
+    want = {iid for iid, _p, _o in rows}
+    tops = tree.get_children()
+    stale = [iid for iid in tops if iid not in want]
+    for top in tops:
+        if top in want:              # (a row that goes takes its own rows with it)
+            stale += [iid for iid in tree.get_children(top) if iid not in want]
+    if stale:
+        tree.delete(*stale)
+    for iid in [i for i in shown if not tree.exists(i)]:
+        del shown[iid]
+    place: Dict[str, int] = {}
+    for iid, parent, opts in rows:
+        pos = place[parent] = place.get(parent, -1) + 1
+        if not tree.exists(iid):
+            tree.insert(parent, pos, iid=iid, **opts)
+            shown[iid] = opts
+            continue
+        if tree.parent(iid) != parent or tree.index(iid) != pos:
+            tree.move(iid, parent, pos)
+        if shown.get(iid) != opts:
+            changes = {k: v for k, v in opts.items() if k != "open"}
+            # Opened or closed by the reader: theirs to keep. A row that has
+            # only now got rows under it opens as a new one would.
+            if "open" in opts and not tree.get_children(iid):
+                changes["open"] = opts["open"]
+            tree.item(iid, **changes)
+            shown[iid] = opts
 
 
 def route_colour(index: int, dark: bool) -> str:
@@ -211,7 +247,13 @@ class HistoryPage(ttk.Frame):
         self.data: Optional[dict] = None
         self._load_seq = 0
         self._refresh_job = None
+        self._loading = False            # a load is running
+        self._reader: Optional[history.Reader] = None   # its reader, to stop it if it's superseded
+        self._busy_job = None
+        self._shown = False              # the page is the one on screen
+        self._asleep = False             # the timer stopped while the window was hidden
         self._swatches: Dict[str, tk.PhotoImage] = {}
+        self._shown_rows: Dict[str, dict] = {}
 
         bar = ttk.Frame(self)
         bar.pack(side="top", fill="x")
@@ -228,6 +270,8 @@ class HistoryPage(ttk.Frame):
         ttk.Button(bar, text="Now", command=lambda: self._set_until(None)).pack(side="left", padx=(S(4), 0))
         self.export_btn = ttk.Button(bar, text="Export…", command=self._export_menu)
         self.export_btn.pack(side="right")
+        self.busy = ttk.Label(bar, text="", style="Muted.TLabel")
+        self.busy.pack(side="right", padx=(0, S(12)))
 
         self.summary = ttk.Label(self, text="", style="Strong.TLabel")
         self.summary.pack(side="top", anchor="w", pady=(S(10), 0))
@@ -338,11 +382,31 @@ class HistoryPage(ttk.Frame):
     # --- what's shown -----------------------------------------------------------
     def show(self, target: Optional[str] = None) -> None:
         """Called when the page is opened (``target``: the one to show)."""
+        self._shown = True
+        self._asleep = False
         if target:
             self.target_var.set(target)
         self.refresh()
 
     def hide(self) -> None:
+        self._shown = False
+        self._cancel_timer()
+
+    def wake(self) -> None:
+        """The window's own refresh, while the window is on screen: a page
+        whose timer stopped while it was hidden is brought up to date."""
+        if self._asleep and self._shown and not self._hidden():
+            self._asleep = False
+            self.refresh()
+
+    def _hidden(self) -> bool:
+        """In the tray, or minimized: nobody can see the page."""
+        try:
+            return self.app.root.state() in ("withdrawn", "iconic")
+        except tk.TclError:
+            return True
+
+    def _cancel_timer(self) -> None:
         if self._refresh_job is not None:
             self.after_cancel(self._refresh_job)
             self._refresh_job = None
@@ -395,24 +459,43 @@ class HistoryPage(ttk.Frame):
 
     # --- loading --------------------------------------------------------------
     def refresh(self) -> None:
-        if self._refresh_job is not None:
-            self.after_cancel(self._refresh_job)
-            self._refresh_job = None
+        """Load what the page is asked to show now. A load still running is
+        for what was asked before: it is stopped, and its answer dropped."""
+        self._cancel_timer()
         self._load_seq += 1
         seq = self._load_seq
+        old = self._reader
+        if old is not None:
+            old.interrupt()
         target = self.target_var.get()
         since, until = self._range()
         hop = self.hop
+        self._loading = True
+        if self._busy_job is None:
+            self._busy_job = self.after(BUSY_AFTER_MS, lambda: self.busy.configure(text="Loading…"))
         threading.Thread(target=self._load, args=(seq, target, since, until, hop),
                          name="history-query", daemon=True).start()
-        if self.until is None:
-            self._refresh_job = self.after(LIVE_REFRESH_MS, self.refresh)
+
+    def _tick(self) -> None:
+        """The timer, for a range up to now. Armed when a load ends, so a
+        load is never started over one still running: started every 30 s
+        regardless, a load longer than that (a year of a busy history) was
+        thrown away by the next, every time, and never shown. Hidden in the
+        tray the page stops until the window is shown again (wake)."""
+        self._refresh_job = None
+        if self.until is not None or not self._shown or self._loading:
+            return
+        if self._hidden():
+            self._asleep = True
+            return
+        self.refresh()
 
     def _load(self, seq, target, since, until, hop) -> None:
         rec = self.app.recorder
         if rec is not None:
             rec.flush(timeout=2)         # include what was measured a moment ago
         reader = history.Reader()
+        self._reader = reader
         try:
             targets = [r["target"] for r in reader.targets()]
             if not target and targets:
@@ -424,10 +507,14 @@ class HistoryPage(ttk.Frame):
                 data["end"] = investigate.path_end(reader, target, since, until)
                 data["series"] = investigate.series(reader, target, since, until,
                                                     buckets=SERIES_BUCKETS, ttl=hop)
+                if seq != self._load_seq:
+                    return               # superseded between two queries: interrupting missed it
                 data["hops"] = investigate.hops(reader, target, since, until, trim=True)
                 data["anchors"] = locating.anchors(
                     investigate.named_routers(reader, since, until)
                     + [(r.name, r.rtt_min) for h in data["hops"] for r in h.routers])
+                if seq != self._load_seq:
+                    return
                 data["routes"] = investigate.routes(reader, target, since, until)
                 data["route_index"] = {r["id"]: i for i, r in enumerate(reader.routes(target))}
                 data["events"] = [dict(e) for e in reader.events(since, until, target=target)]
@@ -437,6 +524,8 @@ class HistoryPage(ttk.Frame):
                     "hops": [], "routes": [], "events": [], "route_index": {}, "end": None,
                     "error": str(exc)}
         finally:
+            if self._reader is reader:
+                self._reader = None
             reader.close()
         self.app._post(lambda: self._loaded(seq, data))
 
@@ -448,6 +537,13 @@ class HistoryPage(ttk.Frame):
                 return
         except tk.TclError:
             return
+        self._loading = False
+        if self._busy_job is not None:
+            self.after_cancel(self._busy_job)
+            self._busy_job = None
+        self.busy.configure(text="")
+        if self.until is None and self._shown:
+            self._refresh_job = self.after(LIVE_REFRESH_MS, self._tick)
         self.data = data
         live = set(self.app._monitors) - set(self.app._loaded)
         self.target_box.configure(values=sorted(set(data["targets"]) | live))
@@ -507,24 +603,24 @@ class HistoryPage(ttk.Frame):
 
     def _fill_routes(self) -> None:
         tree = self.routes_tree
-        tree.delete(*tree.get_children())
         # Each route's numbers are those of the chart's line: the
         # destination's, or the last hop's where it never answered.
         last = at_last_hop(self.data.get("end"))
         tree.heading("avg", text="Last hop avg" if last else "Destination avg")
         tree.heading("loss", text="Last hop loss" if last else "Destination loss")
         dark = self.app.look.dark
+        rows = []
         for r in self.data["routes"]:
             colour = route_colour(self.data["route_index"].get(r.id, -1), dark)
-            tree.insert("", "end", text=f" {r.id}", image=self._swatch(colour), values=(
+            rows.append((f"route{r.id}", "", dict(text=f" {r.id}", image=self._swatch(colour), values=(
                 _duration(r.seconds), f"{r.share * 100:.0f}%",
                 f"{fmt_ms(r.dest_avg)} ms" if r.dest_avg is not None else "—",
                 f"{r.dest_loss_pct:.1f}%" if r.dest_loss_pct is not None else "—",
-                investigate.describe_route(r.hops)))
+                investigate.describe_route(r.hops)))))
+        sync_tree(tree, rows, self._shown_rows.setdefault("routes", {}))
 
     def _fill_hops(self) -> None:
         tree = self.hops_tree
-        tree.delete(*tree.get_children())
         geo = self.app.geo
         if self.app.lookup_var.get():
             for hop in self.data["hops"]:
@@ -533,12 +629,14 @@ class HistoryPage(ttk.Frame):
         where = locating.Locator(geo, self.data.get("anchors", ()), [
             (hop.ttl, hop.routers[0].addr, hop.routers[0].name, hop.routers[0].rtt_min)
             for hop in self.data["hops"] if len(hop.routers) == 1])
+        rows = []
         for hop in self.data["hops"]:
             routers = hop.routers
             first = routers[0] if routers else None
             label = first.addr if len(routers) == 1 else (f"{len(routers)} routers" if routers else "no reply")
             one = len(routers) == 1
-            parent = tree.insert("", "end", text=f"Hop {hop.ttl}", open=len(routers) > 1, values=(
+            parent = f"hop{hop.ttl}"
+            rows.append((parent, "", dict(text=f"Hop {hop.ttl}", open=len(routers) > 1, values=(
                 label, (first.name or "") if one else "",
                 where.where(first.addr, first.name, first.rtt_min, hop.ttl).text if one else "",
                 gui_hopinfo.network(first.addr, geo) if one else "",
@@ -546,34 +644,39 @@ class HistoryPage(ttk.Frame):
                 fmt_ms(first.avg) if len(routers) == 1 else "",
                 fmt_ms(first.rtt_min) if len(routers) == 1 else "",
                 fmt_ms(first.rtt_max) if len(routers) == 1 else "",
-                fmt_ms(first.jitter) if len(routers) == 1 else ""))
+                fmt_ms(first.jitter) if len(routers) == 1 else ""))))
             if len(routers) > 1:
                 total = sum(r.recv for r in routers) or 1
                 for r in routers:
-                    tree.insert(parent, "end", text="", values=(
+                    rows.append((f"{parent}/{r.addr}", parent, dict(text="", values=(
                         r.addr, r.name or "", where.where(r.addr, r.name, r.rtt_min).text,
                         gui_hopinfo.network(r.addr, geo),
                         f"{r.recv / total * 100:.0f}%", "", fmt_ms(r.avg),
-                        fmt_ms(r.rtt_min), fmt_ms(r.rtt_max), fmt_ms(r.jitter)))
+                        fmt_ms(r.rtt_min), fmt_ms(r.rtt_max), fmt_ms(r.jitter)))))
+        sync_tree(tree, rows, self._shown_rows.setdefault("hops", {}))
 
     def _fill_events(self) -> None:
         if self.data is None:
             return
         tree = self.events_tree
-        tree.delete(*tree.get_children())
         kinds = {k for k, v in self.kind_vars.items() if v.get()}
         needle = self.search_var.get().strip().lower()
         span = self.data["until"] - self.data["since"]
-        rows = [e for e in self.data["events"]
-                if (e["kind"] if e["kind"] in self.kind_vars else "info") in kinds
-                and (not needle or needle in e["text"].lower())]
-        for i, e in enumerate(rows[-MAX_EVENT_ROWS:]):
+        events = [e for e in self.data["events"]
+                  if (e["kind"] if e["kind"] in self.kind_vars else "info") in kinds
+                  and (not needle or needle in e["text"].lower())]
+        rows = []
+        if len(events) > MAX_EVENT_ROWS:
+            rows.append(("note", "", dict(values=(
+                "", "", f"Showing the latest {MAX_EVENT_ROWS:,} of {len(events):,}: "
+                        f"search or pick a shorter range to see the rest."))))
+        same: Dict[float, int] = {}      # an event's row is known by its time (and its place among equals)
+        for e in events[-MAX_EVENT_ROWS:]:
+            n = same[e["t"]] = same.get(e["t"], -1) + 1
             tag = e["kind"] if e["kind"] in ("alert", "clear", "route", "warn") else ""
-            tree.insert("", "end", iid=f"{i}:{e['t']}", tags=(tag,),
-                        values=(_when(e["t"], max(span, 86401)), e["kind"], e["text"]))
-        if len(rows) > MAX_EVENT_ROWS:
-            tree.insert("", 0, values=("", "", f"Showing the latest {MAX_EVENT_ROWS:,} of {len(rows):,}: "
-                                               f"search or pick a shorter range to see the rest."))
+            rows.append((f"{n}:{e['t']!r}", "", dict(tags=(tag,), values=(
+                _when(e["t"], max(span, 86401)), e["kind"], e["text"]))))
+        sync_tree(tree, rows, self._shown_rows.setdefault("events", {}))
 
     def _draw(self) -> None:
         if self.data is not None:

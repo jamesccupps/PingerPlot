@@ -148,11 +148,14 @@ def _run_facts(reader: Reader, target: str, lo: int, hi: int) -> Dict[int, _Fact
                 facts = _FACTS[key] = _Facts(bool(known))
             # An address that never answered has no addrs row: -1 matches nothing.
             target_addr = -1 if addr is None else addr
-            # The last minute read is read again: it may have had rows added since.
+            # The last minute read is read again: it may have had rows added
+            # since. All read before any is taken in: a query stopped halfway
+            # (the page asked for something else) must leave nothing half-read.
             for ttl, dest, answered, last in db.execute(
                     "SELECT ttl, max(addr = ?), max(recv > 0 OR addr = ?), max(minute) FROM minutes "
                     "WHERE run = ? AND minute >= ? GROUP BY ttl",
-                    (target_addr, target_addr, run, facts.through if facts.through is not None else -1)):
+                    (target_addr, target_addr, run,
+                     facts.through if facts.through is not None else -1)).fetchall():
                 if dest and facts.dest is not None:
                     facts.dest.add(ttl)
                 if answered:

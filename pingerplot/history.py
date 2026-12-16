@@ -1203,6 +1203,16 @@ class Reader:
             self._db.close()
             self._db = None
 
+    def interrupt(self) -> None:
+        """Stop the query running on this reader, from another thread: what
+        it is for is no longer wanted (a year of minutes takes many seconds)."""
+        db = self._db
+        if db is not None:
+            try:
+                db.interrupt()
+            except sqlite3.ProgrammingError:
+                pass                 # closed meanwhile: nothing left to stop
+
     def _rows(self, sql: str, args=(), lazy: bool = False):
         """The rows as a list, or with ``lazy`` the cursor itself, read as
         it's iterated: an export of a week of every probe is millions of rows

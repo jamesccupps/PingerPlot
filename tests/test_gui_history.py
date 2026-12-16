@@ -346,3 +346,109 @@ def test_an_unbroken_record_is_one_line_and_bars_side_by_side():
     assert len(bars) == 480
     assert all(0 <= b[0] - a[1] <= 2.0 for a, b in zip(bars, bars[1:])), "a pixel apart, no overlap"
     assert bars[0][0] == pytest.approx(0, abs=0.01) and bars[-1][1] <= 1440
+
+
+# --- refreshing (2026-12 review, B5) ------------------------------------------
+
+def _pump(app, until, seconds=5.0):
+    """Run the window's timers and what the query thread posted until
+    ``until()`` holds; returns whether it did."""
+    deadline = time.monotonic() + seconds
+    while time.monotonic() < deadline:
+        while not app._ui_jobs.empty():
+            app._ui_jobs.get()()
+        app.root.update()
+        if until():
+            return True
+        time.sleep(0.01)
+    return False
+
+
+def _slow_queries(monkeypatch, seconds):
+    """Every load takes at least ``seconds``; returns when each began."""
+    real = gui_history.investigate.path_end
+    began = []
+
+    def slow(*a, **k):
+        began.append(time.monotonic())
+        time.sleep(seconds)
+        return real(*a, **k)
+    monkeypatch.setattr(gui_history.investigate, "path_end", slow)
+    return began
+
+
+def test_a_load_longer_than_the_timer_is_shown_not_started_over(page, app, monkeypatch):
+    """The timer started a load every 30 s whatever was running, and a
+    newer load drops an older one's answer: a load over 30 s ("Last year"
+    of a busy history) never appeared."""
+    monkeypatch.setattr(gui_history, "LIVE_REFRESH_MS", 20)
+    monkeypatch.setattr(page, "_hidden", lambda: False, raising=False)
+    began = _slow_queries(monkeypatch, 0.4)
+    page.data = None
+    page.refresh()
+    seen = []
+    assert _pump(app, lambda: page.data is not None and not seen.append(len(began)))
+    assert seen == [1], "one load, and it was shown"
+
+
+def test_the_page_sleeps_in_the_tray_and_catches_up_when_shown(page, app, monkeypatch):
+    monkeypatch.setattr(gui_history, "LIVE_REFRESH_MS", 20)
+    hidden = [True]
+    monkeypatch.setattr(page, "_hidden", lambda: hidden[0], raising=False)
+    loads = []
+    real = page._load
+    monkeypatch.setattr(page, "_load", lambda *a: (loads.append(a), real(*a)))
+    page.data = None
+    page.refresh()
+    assert _pump(app, lambda: page.data is not None)
+    _pump(app, lambda: False, seconds=0.3)
+    assert len(loads) == 1, "nothing is loaded for a window in the tray"
+    hidden[0] = False
+    monkeypatch.setattr(app.root, "state", lambda *a: "normal")
+    app._refresh_once()                 # the window's own tick, every 700 ms
+    assert len(loads) == 2, "shown again, it catches up at once"
+
+
+def test_a_refresh_keeps_the_selection_and_closed_hops(page, app):
+    """Every 30 s the tables were rebuilt: the row being read lost its
+    selection and a closed hop opened again."""
+    tree = page.hops_tree
+
+    def hop(n):
+        return next(i for i in tree.get_children() if tree.item(i, "text") == f"Hop {n}")
+    assert tree.item(hop(1), "open"), "two routers at hop 1: open to start with"
+    tree.item(hop(1), open=False)
+    tree.selection_set(hop(2))
+    app.root.update()
+    assert page.hop is None, "the last hop: still the line it was"
+    now = time.time()
+    rec = history.Recorder(clock=lambda: now).start()
+    run = rec.begin_run("svc.example.com", "icmp", None, {})
+    rec.set_target_ip(run, DEST)
+    for i in range(30):
+        rec.probe(run, now - 120 + i, i, 2, DEST, 400.0, 0)
+    rec.end_run(run)
+    rec.close()
+    before = tree.item(hop(2), "values")
+    page.data = None
+    page.refresh()
+    _drain(app)
+    assert tree.item(hop(2), "values") != before, "the numbers are new"
+    assert tree.selection() == (hop(2),)
+    assert not tree.item(hop(1), "open")
+
+
+def test_a_load_says_so_and_a_superseded_one_is_stopped(page, app, monkeypatch):
+    monkeypatch.setattr(gui_history, "BUSY_AFTER_MS", 0)
+    stopped = []
+    monkeypatch.setattr(history.Reader, "interrupt", lambda self: stopped.append(self))
+    began = _slow_queries(monkeypatch, 0.5)
+    page.data = None
+    page.refresh()
+    assert _pump(app, lambda: page.busy.cget("text") == "Loading…" and began)
+    first = page._reader
+    page.range_var.set("Last 6 hours")              # asked for something else meanwhile
+    assert stopped == [first]
+    assert _pump(app, lambda: page.data is not None)
+    assert page.data["until"] - page.data["since"] == 6 * 3600
+    assert page.busy.cget("text") == ""
