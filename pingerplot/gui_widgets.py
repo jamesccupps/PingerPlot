@@ -268,6 +268,29 @@ def section(parent, look, heading: str) -> ttk.Frame:
     return card
 
 
+def windowing_system(widget) -> str:
+    return str(widget.tk.call("tk", "windowingsystem"))
+
+
+def bind_context_menu(widget, at_pointer: Callable, at_keyboard: Callable) -> None:
+    """Every way a context menu is asked for. ``at_pointer(event)`` for the
+    right button: Button-3, and on a Mac also Button-2 (the right button
+    there before Tk 8.7) and Control-click. ``at_keyboard(event)`` for the
+    Menu key and Shift+F10."""
+    pointer = ["<Button-3>"]
+    if windowing_system(widget) == "aqua":
+        pointer += ["<Button-2>", "<Control-Button-1>"]
+    for ev in pointer:
+        widget.bind(ev, at_pointer)
+    # The Menu key is <App> on Windows and <Menu> on X11; Tk rejects a
+    # keysym its platform doesn't have.
+    for ev in ("<Shift-F10>", "<App>", "<Menu>"):
+        try:
+            widget.bind(ev, at_keyboard)
+        except tk.TclError:
+            pass
+
+
 def fit_columns(tree: ttk.Treeview, flex: Dict[str, Tuple[int, int]]) -> None:
     """Keep every column of ``tree`` on screen: the columns not in ``flex``
     keep their width, and the ``flex`` ones (key -> (preferred, minimum),

@@ -30,7 +30,8 @@ from .gui_charts import BAD_MS, WARN_MS, Ink, draw_graph, draw_map, draw_timelin
 from .gui_history import HistoryPage
 from .gui_settings import REPO_URL, EditTargetDialog, OptionVars, SettingsPage
 from .gui_updates import Updates
-from .gui_widgets import Nav, ScrollFrame, TargetCard, WheelScroll, fit_columns, side_scroll
+from .gui_widgets import (Nav, ScrollFrame, TargetCard, WheelScroll, bind_context_menu, fit_columns,
+                          side_scroll)
 from .model import HopView, csv_safe, draw_version, mos, mos_label
 from . import monitor
 from .monitor import Monitor
@@ -562,10 +563,23 @@ class App:
     def _build_events_view(self, host) -> ttk.Frame:
         S = self.s
         view = ttk.Frame(host)
+        # Under the list (packed first so it keeps its room): the selected
+        # event in full. The Detail column shows one line, and what an alert
+        # ends with, where the trouble is, was the part that got cut off.
+        full = ttk.Frame(view)
+        full.pack(side="bottom", fill="x", pady=(S(8), 0))
+        self.event_when = ttk.Label(full, text="", style="Muted.TLabel")
+        self.event_when.pack(side="top", anchor="w")
+        self.event_text = ttk.Label(full, text="", justify="left", wraplength=S(700))
+        self.event_text.pack(side="top", anchor="w")
+        full.bind("<Configure>", lambda e: self.event_text.configure(
+            wraplength=max(S(200), e.width - S(8))))
         card = self._card(view)
         card.pack(fill="both", expand=True)
-        cols = ("time", "type", "detail")
-        self.events_tree = ttk.Treeview(card, columns=cols, show="headings")
+        # "at" is each event's time as a number, not shown: Copy writes the
+        # date as well, whatever the Time column shows.
+        cols = ("time", "type", "detail", "at")
+        self.events_tree = ttk.Treeview(card, columns=cols, displaycolumns=cols[:3], show="headings")
         for key, title, width, stretch in (("time", "Time", 90, False), ("type", "Type", 80, False),
                                            ("detail", "Detail", 600, True)):
             self.events_tree.heading(key, text=title, anchor="w")
@@ -575,6 +589,11 @@ class App:
         self.events_tree.configure(yscrollcommand=ev_vsb.set)
         ev_vsb.pack(side="right", fill="y")
         self.events_tree.pack(side="left", fill="both", expand=True)
+        self.events_tree.bind("<<TreeviewSelect>>", lambda _e: self._show_event())
+        # <<Copy>> is Ctrl+C (and Ctrl+Insert; Command-C on a Mac).
+        self.events_tree.bind("<<Copy>>", lambda _e: self._copy_events())
+        bind_context_menu(self.events_tree, self._on_event_menu, self._on_event_menu_key)
+        self._show_event()
         return view
 
     def _show_view(self, key: str) -> None:
@@ -858,6 +877,7 @@ class App:
         self._draw_ver = None
         self.tree.delete(*self.tree.get_children())
         self.events_tree.delete(*self.events_tree.get_children())
+        self._show_event()
         self._refresh_once()
 
     def _active_monitor(self) -> Optional[Monitor]:
@@ -1024,6 +1044,71 @@ class App:
             m.add_command(label=f"Copy hostname   {host}", command=lambda: self._clip(host))
         m.add_command(label="Copy row", command=lambda: self._clip("\t".join(str(v) for v in vals)))
         self._popup(m, event.x_root, event.y_root)
+
+    # --- the Events list: reading one in full, and Copy ---------------------------
+    def _selected_events(self) -> list:
+        """The selected rows, top to bottom, as (time, type, text)."""
+        tree = self.events_tree
+        chosen = set(tree.selection())
+        out = []
+        for iid in tree.get_children():
+            if iid in chosen:
+                vals = tree.item(iid, "values")
+                out.append((float(vals[3]), str(vals[1]), str(vals[2])))
+        return out
+
+    def _show_event(self) -> None:
+        """The selected event, whole, under the list (the last one clicked
+        when several are selected)."""
+        tree = self.events_tree
+        sel = tree.selection()
+        if not sel:
+            self.event_when.configure(text="Select an event to read all of it. Ctrl+C or a right-click "
+                                           "copies the selected events.")
+            self.event_text.configure(text="")
+            return
+        iid = tree.focus() if tree.focus() in sel else sel[-1]
+        vals = tree.item(iid, "values")
+        when = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(float(vals[3])))
+        more = f"  ·  {len(sel)} selected" if len(sel) > 1 else ""
+        self.event_when.configure(text=f"{when}  ·  {vals[1]}{more}")
+        self.event_text.configure(text=str(vals[2]))
+
+    def _copy_events(self) -> None:
+        """The selected events as text, a line each: date and time, type,
+        detail, tab-separated like the hop table's Copy row."""
+        self._clip("\n".join(
+            f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(t))}\t{kind}\t{text}"
+            for t, kind, text in self._selected_events()))
+
+    def _event_menu(self, x: int, y: int) -> None:
+        n = len(self.events_tree.selection())
+        if not n:
+            return
+        m = self._menu(self.events_tree)
+        m.add_command(label="Copy" if n == 1 else f"Copy {n} events", command=self._copy_events)
+        self._popup(m, x, y)
+
+    def _on_event_menu(self, event) -> None:
+        tree = self.events_tree
+        iid = tree.identify_row(event.y)
+        if not iid:
+            return
+        if iid not in tree.selection():     # a right-click outside the selection moves it
+            tree.selection_set(iid)
+            tree.focus(iid)
+        self._show_event()
+        self._event_menu(event.x_root, event.y_root)
+
+    def _on_event_menu_key(self, _event=None) -> None:
+        tree = self.events_tree
+        sel = tree.selection()
+        if not sel:
+            return
+        iid = tree.focus() if tree.focus() in sel else sel[-1]
+        box = tree.bbox(iid)                # empty when the row is scrolled out of view
+        x, y = (box[0] + self.s(24), box[1] + box[3]) if box else (self.s(24), self.s(24))
+        self._event_menu(tree.winfo_rootx() + x, tree.winfo_rooty() + y)
 
     def _clip(self, text: str) -> None:
         if not text:
@@ -1704,7 +1789,8 @@ class App:
         for e in new:
             ts = time.strftime("%H:%M:%S", time.localtime(e.t))
             tag = e.kind if e.kind in ("alert", "clear", "route", "warn") else "info"
-            self.events_tree.insert("", "end", values=(ts, e.kind.title(), e.text), tags=(tag,))
+            self.events_tree.insert("", "end", values=(ts, e.kind.title(), e.text, repr(e.t)),
+                                    tags=(tag,))
         if new:
             # As many rows as the monitor keeps events. Unbounded, an ECMP hop
             # whose responder alternates each round added a route event per
@@ -1712,6 +1798,7 @@ class App:
             rows = self.events_tree.get_children()
             if len(rows) > MAX_EVENT_ROWS:
                 self.events_tree.delete(*rows[:len(rows) - MAX_EVENT_ROWS])
+                self._show_event()      # the selected row may be one that went
             self.events_tree.yview_moveto(1.0)
         self._last_event_seq = last
 
