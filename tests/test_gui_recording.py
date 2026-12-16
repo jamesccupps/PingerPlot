@@ -126,13 +126,15 @@ def test_windows_ending_the_session_saves_what_was_measured(app, tmp_path):
 DAY = 86400.0
 
 
-def _extent(probes=None, minutes=None, capped=()):
-    out = {k: {"oldest": None, "capped": None} for k in ("probes", "minutes", "events")}
+def _extent(probes=None, minutes=None, capped=(), hours=None):
+    out = {k: {"oldest": None, "capped": None} for k in ("probes", "minutes", "hours", "events")}
     now = 1_800_000_000.0
     if probes is not None:
         out["probes"]["oldest"] = now - probes * DAY
     if minutes is not None:
         out["minutes"]["oldest"] = now - minutes * DAY
+    if hours is not None:
+        out["hours"]["oldest"] = now - hours * DAY
     for k in capped:
         out[k]["capped"] = now - 3600
     return out, now
@@ -143,6 +145,18 @@ def test_settings_say_how_far_back_and_that_the_size_limit_decides():
     text = gui_recording.describe_storage(1024 ** 3, ext, history.DEFAULTS, now)
     assert text.startswith("Using 1.0 GB. Goes back: probes 2.4 days, minute summaries 25 days.")
     assert "The size limit is deleting probes sooner than the days set above" in text
+
+
+def test_settings_say_how_far_back_the_hourly_summaries_go():
+    ext, now = _extent(probes=2.4, minutes=25, hours=400, capped=("probes", "minutes"))
+    text = gui_recording.describe_storage(1024 ** 3, ext, history.DEFAULTS, now)
+    assert "minute summaries 25 days, hourly summaries 400 days." in text
+    assert "deleting probes and minute summaries sooner" in text
+    ext, now = _extent(probes=2.4, hours=40, capped=("hours",))
+    text = gui_recording.describe_storage(1, ext, history.DEFAULTS, now)
+    assert "deleting hourly summaries sooner" in text
+    del ext["hours"]                    # read from a file 1.8 made, that this version hasn't opened
+    assert "hourly" not in gui_recording.describe_storage(1, ext, history.DEFAULTS, now)
 
 
 def test_a_young_history_isnt_blamed_on_the_size_limit():

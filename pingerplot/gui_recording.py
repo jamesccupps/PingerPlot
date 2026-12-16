@@ -74,7 +74,7 @@ def _fmt_size(n: int) -> str:
 
 
 _KINDS = (("probes", "probes", "probe_days"), ("minutes", "minute summaries", "summary_days"),
-          ("events", "events", "event_days"))
+          ("hours", "hourly summaries", "hour_days"), ("events", "events", "event_days"))
 
 
 def describe_storage(used: int, extent: Optional[dict], options: dict, now: float) -> str:
@@ -89,6 +89,8 @@ def describe_storage(used: int, extent: Optional[dict], options: dict, now: floa
         return text
     back, capped = [], []
     for table, label, days in _KINDS:
+        if table not in extent:
+            continue
         oldest, cut = extent[table]["oldest"], extent[table]["capped"]
         if oldest is None:
             continue
@@ -127,9 +129,12 @@ def build_section(parent, look, app) -> None:
                 "The full detail. About 25 MB a day for a 15-hop target probed every 2.5 s.",
                 spin(rv["probe_days"], 1, 365))
     setting_row(card, look, "Keep minute summaries for (days)",
-                "Loss, latency and jitter for each hop and router, minute by minute: small "
-                "enough to keep for years.",
+                "Loss, latency and jitter for each hop and router, minute by minute.",
                 spin(rv["summary_days"], 1, 3650))
+    setting_row(card, look, "Keep hourly summaries for (days)",
+                "The same, an hour at a time, made from the minute summaries: a year of a target "
+                "takes tens of MB, and History reads ranges of a month or more from them.",
+                spin(rv["hour_days"], 1, 3650))
     setting_row(card, look, "Keep events and routes for (days)", "",
                 spin(rv["event_days"], 1, 3650))
     setting_row(card, look, "Size limit (MB)",

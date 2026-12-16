@@ -12,8 +12,13 @@ folder, shared by every target and by the GUI and headless runner alike:
   The heaviest table (about 25 MB a day for a 15-hop target at 2.5 s), so it
   has the shortest retention.
 * ``minutes`` -- one row per minute per hop per responding router: sent,
-  received, min/avg/max RTT and jitter. Small enough to keep for a year, and
-  enough to answer "which router, which minute" long after the probes are gone.
+  received, min/avg/max RTT and jitter. Enough to answer "which router, which
+  minute" long after the probes are gone, but 25 targets write about 40 MB of
+  them a day.
+* ``hours``   -- the same, one row per hour: rolled up from the minutes as
+  each hour is a couple of hours old (see Recorder._roll_up). A year of a
+  target is tens of MB, and the History page reads a long range from here
+  in a fraction of the time the minutes take.
 * ``events``  -- every event the run logged: alerts, clears, route changes,
   warnings, notes.
 * ``routes``  -- each distinct path to a target (the routers known at every
@@ -45,20 +50,29 @@ from typing import Dict, Iterable, List, Optional, Tuple
 
 from .routes import compatible
 
+# meta 'schema' is what a copy checks before it writes: a file whose number
+# is higher than its own SCHEMA_VERSION was written by a newer PingerPlot,
+# and it records nothing there (Recorder._open). So it goes up only for a
+# change an older copy would write wrongly. A change older copies live with
+# (a table they don't know) is counted in meta 'layout' instead: marked
+# schema 2, the file would have turned off the recording of every 1.8 copy
+# sharing it (a headless runner not yet updated beside an updated window).
 SCHEMA_VERSION = 1
+# 2: the hourly roll-up (``hours``, meta 'hours_until').
+LAYOUT_VERSION = 2
 DB_NAME = "history.sqlite3"
 
 DEFAULTS = {
     "enabled": True,
     "probes": True, "probe_days": 7,
-    "summaries": True, "summary_days": 365,
+    "summaries": True, "summary_days": 365, "hour_days": 3650,
     "events": True, "event_days": 365,
     "routes": True,
     "max_mb": 1024,
 }
 # (key, lowest, highest): the Settings page's own limits.
-_LIMITS = {"probe_days": (1, 365), "summary_days": (1, 3650), "event_days": (1, 3650),
-           "max_mb": (50, 100_000)}
+_LIMITS = {"probe_days": (1, 365), "summary_days": (1, 3650), "hour_days": (1, 3650),
+           "event_days": (1, 3650), "max_mb": (50, 100_000)}
 
 _BATCH = 2000             # items per transaction at most
 _BUSY_S = 10.0            # how long a statement waits for the other program's lock
@@ -69,15 +83,22 @@ _RUN_ITEMS = ("begin", "target_ip", "route", "end", "name", "clear",   # never d
               "retention")
 # How long each kind is kept, and the size limit: one setting for the file,
 # shared by the window and the headless runner (see Recorder's ``follow``).
-RETENTION = ("probe_days", "summary_days", "event_days", "max_mb")
+RETENTION = ("probe_days", "summary_days", "hour_days", "event_days", "max_mb")
 _REOPEN_S = (20.0, 300.0)  # a file that can't be opened is tried again: first after, at most every
 _MAINTAIN_EVERY_S = 3600  # retention and the size cap, hourly (and at open)
 _CLOCK_AHEAD_S = 86400.0  # the clock this far ahead of the time that passed: nothing deleted by age
-_CAP_TABLES = (("probes", "t"), ("minutes", "minute"), ("events", "t"))
+_CAP_TABLES = (("probes", "t"), ("minutes", "minute"), ("hours", "hour"), ("events", "t"))
 # What a row takes on disk, its index entries included, as measured on a
-# real history (2026-12): what the size cap weighs the tables by. Events
-# vary with their text; they are rarely the bulk.
-_ROW_BYTES = {"probes": 54, "minutes": 95, "events": 150}
+# real history (2026-12; hours, 76, on a synthetic year, rounded up): what
+# the size cap weighs the tables by. Events vary with their text; they are
+# rarely the bulk.
+_ROW_BYTES = {"probes": 54, "minutes": 95, "hours": 80, "events": 150}
+# The hourly roll-up: an hour is rolled up once it has been over this long,
+# so that minutes written late (kept in memory while the file couldn't be
+# written, up to _KEEP_MINUTES) are in it.
+ROLL_LAG_S = 2 * 3600
+_ROLL_HOURS = 24          # hours of minutes rolled up per transaction, to start with
+_ROLL_TARGET_S = 0.5      # ... adjusted so that one takes about this long
 NO_REPLY = 0              # addrs id for a probe nobody answered
 MAX_QUEUED = 100_000      # probes/events waiting for the writer (~4 h of one 15-hop target)
 
@@ -199,6 +220,21 @@ CREATE TABLE IF NOT EXISTS segments(
     end REAL
 );
 CREATE INDEX IF NOT EXISTS segments_start ON segments(start);
+CREATE TABLE IF NOT EXISTS hours(
+    run INTEGER NOT NULL,
+    hour INTEGER NOT NULL,
+    ttl INTEGER NOT NULL,
+    addr INTEGER NOT NULL,
+    sent INTEGER NOT NULL,
+    recv INTEGER NOT NULL,
+    rtt_sum REAL NOT NULL,
+    rtt_min REAL,
+    rtt_max REAL,
+    jit_sum REAL NOT NULL,
+    jit_n INTEGER NOT NULL,
+    UNIQUE(run, hour, ttl, addr)
+);
+CREATE INDEX IF NOT EXISTS hours_hour ON hours(hour);
 """
 
 
@@ -411,6 +447,9 @@ class Recorder:
         self._steady = _steady
         self._aged_at: Optional[Tuple[float, float]] = None   # the last age clean-up: (clock, _steady)
         self._clock_told = False         # the clean-up is held for a clock that jumped, and said so
+        self._rolling = False            # hours of minutes still to roll up (see _roll_up)
+        self._roll_hours = _ROLL_HOURS   # hours rolled up in one transaction
+        self._roll_told = False          # a roll-up failed, and that was said
         # A run's handle is issued here, not by the database: waiting for a
         # row id would block the monitor whenever the writer is busy (an
         # hourly clean-up of a large file), and a run that gave up waiting
@@ -608,6 +647,18 @@ class Recorder:
                 if version is None:
                     db.execute("INSERT OR IGNORE INTO meta VALUES('schema', ?)",
                                (str(SCHEMA_VERSION),))
+                # The hourly table is made above in a file from before it
+                # (1.8 and older, which go on writing to it unharmed). Its
+                # roll-up starts from the oldest minute (_roll_up), so the
+                # hours of the history already recorded fill in too.
+                layout = db.execute("SELECT value FROM meta WHERE key='layout'").fetchone()
+                try:
+                    layout = int(layout[0]) if layout is not None else 1
+                except ValueError:
+                    layout = 1           # not a number this program wrote: written again
+                if layout < LAYOUT_VERSION:
+                    db.execute("INSERT OR REPLACE INTO meta VALUES('layout', ?)",
+                               (str(LAYOUT_VERSION),))
                 db.execute("INSERT OR IGNORE INTO addrs(id, addr) VALUES(?, '')", (NO_REPLY,))
                 # Router names came after the first files were made: add the
                 # column to a file that doesn't have it.
@@ -903,11 +954,12 @@ class Recorder:
             # other one (the window, or the headless runner) may be recording
             # too. Its rows deleted, their ids went to the next runs made, and
             # its probes were recorded under another target.
-            for table in ("probes", "minutes", "events"):
+            for table in ("probes", "minutes", "hours", "events"):
                 db.execute(f"DELETE FROM {table}")
-            # What the size limit deleted is gone with the rest: no longer its doing.
+            # What the size limit deleted is gone with the rest: no longer its
+            # doing. The roll-up starts again from whatever minutes come next.
             db.execute("DELETE FROM meta WHERE key IN ('capped_probes', 'capped_minutes', "
-                       "'capped_events')")
+                       "'capped_hours', 'capped_events', 'hours_until')")
             db.execute("DELETE FROM segments WHERE end IS NOT NULL "
                        "OR run NOT IN (SELECT id FROM runs WHERE ended IS NULL)")
             db.execute("DELETE FROM routes WHERE id NOT IN (SELECT route FROM segments)")
@@ -1021,6 +1073,13 @@ class Recorder:
             if now >= next_maint:
                 next_maint = now + _MAINTAIN_EVERY_S
                 self._maintain(db)
+            elif self._rolling:
+                # A file's history from before the hourly table, rolled up a
+                # transaction at a time between the batches; once it's done,
+                # the clean-up it held back runs.
+                self._roll_up(db, self._clock())
+                if not self._rolling:
+                    next_maint = now
 
         closing = False
         held: List[tuple] = []     # a batch whose transaction couldn't begin
@@ -1033,7 +1092,7 @@ class Recorder:
                 batch, held = held, []
             else:
                 try:
-                    batch = [self._q.get(timeout=1.0)]
+                    batch = [self._q.get(timeout=0.01 if self._rolling else 1.0)]
                 except queue.Empty:
                     batch = []
                 while len(batch) < _BATCH:
@@ -1241,22 +1300,30 @@ class Recorder:
 
     def _maintain(self, db: sqlite3.Connection) -> None:
         now = self._clock()
+        # First: what is deleted below may be minutes not rolled up yet.
+        self._roll_up(db, now)
         try:
             o = self._retention(db)
             if self._clock_agrees(now):
                 db.execute("BEGIN")
                 db.execute("DELETE FROM probes WHERE t < ?", (now - o["probe_days"] * 86400,))
-                db.execute("DELETE FROM minutes WHERE minute < ?",
-                           (int((now - o["summary_days"] * 86400) // 60),))
+                if not self._rolling:
+                    db.execute("DELETE FROM minutes WHERE minute < ?",
+                               (int((now - o["summary_days"] * 86400) // 60),))
+                db.execute("DELETE FROM hours WHERE hour < ?",
+                           (int((now - o["hour_days"] * 86400) // 3600),))
                 db.execute("DELETE FROM events WHERE t < ?", (now - o["event_days"] * 86400,))
                 # Route history is tiny; it lives as long as the events about it.
                 db.execute("DELETE FROM segments WHERE end IS NOT NULL AND end < ?",
                            (now - o["event_days"] * 86400,))
                 db.execute("DELETE FROM routes WHERE id NOT IN (SELECT route FROM segments)")
-                keep = max(o["probe_days"], o["summary_days"], o["event_days"]) * 86400
+                keep = max(o["probe_days"], o["summary_days"], o["hour_days"], o["event_days"]) * 86400
                 db.execute("DELETE FROM runs WHERE ended IS NOT NULL AND ended < ?", (now - keep,))
                 db.execute("COMMIT")
-            self._say_capped(db, self._cap(db, o["max_mb"] * 1024 * 1024), o)
+            # Not while an older file's history is being rolled up: the size
+            # limit's first cut is the oldest minutes, the ones not in hours yet.
+            if not self._rolling:
+                self._say_capped(db, self._cap(db, o["max_mb"] * 1024 * 1024), o)
             db.execute("PRAGMA incremental_vacuum")
         except sqlite3.Error as exc:
             try:
@@ -1264,6 +1331,91 @@ class Recorder:
             except sqlite3.Error:
                 pass
             self._report(f"History clean-up failed ({exc}); it will try again in an hour.")
+
+    def _roll_up(self, db: sqlite3.Connection, now: float) -> None:
+        """Roll the minute summaries of whole hours up into ``hours``: from
+        where the last roll-up stopped (meta 'hours_until', a minute) to
+        ROLL_LAG_S before now, ``_roll_hours`` of them in one transaction.
+        A file opened by this version for the first time has its whole
+        history rolled up, from its oldest minute: ``_rolling`` says there
+        is more, and the write loop carries on between batches.
+
+        Made from the minutes at clean-up, not written with each minute as
+        it's flushed: so every minute is counted once, whichever program
+        wrote it (a 1.8 headless runner beside this window writes minutes,
+        never hours) and however late it reached the file within
+        ROLL_LAG_S. Both programs roll up; the mark is read and moved in one
+        IMMEDIATE transaction, so no hour is rolled up twice.
+
+        Never past the newest minute's hour: a clock a year ahead would
+        move the mark a year on, and nothing recorded once the clock was
+        put right would ever be rolled up."""
+        def due() -> Tuple[int, int, int]:
+            """(start, stop, end): roll up minutes start to stop now, and
+            up to end in all."""
+            # Two queries: SQLite looks up a lone min() or max() in the
+            # index, but both in one statement read all of it (8 s on a 2 GB file).
+            newest = db.execute("SELECT max(minute) FROM minutes").fetchone()[0]
+            oldest = db.execute("SELECT min(minute) FROM minutes").fetchone()[0]
+            if newest is None:
+                return 0, 0, 0
+            row = db.execute("SELECT value FROM meta WHERE key = 'hours_until'").fetchone()
+            try:
+                mark = int(row[0]) if row is not None else None
+            except (TypeError, ValueError):
+                mark = None              # not this program's: rolled again, the same hours result
+            end = min(int((now - ROLL_LAG_S) // 3600) * 60, (newest // 60 + 1) * 60)
+            start = (oldest // 60) * 60 if mark is None else max(mark, (oldest // 60) * 60)
+            return start, min(end, start + self._roll_hours * 60), end
+
+        began = time.monotonic()
+        try:
+            # Looked at first, outside a transaction: most clean-ups find
+            # nothing due, and the write lock is the other program's to wait for.
+            start, stop, end = due()
+            if stop <= start:
+                self._rolling = False
+                return
+            db.execute("BEGIN IMMEDIATE")
+            start, stop, end = due()
+            if stop > start:
+                # A run id used again (Clear history in a 1.8 copy deletes
+                # runs, not their hours): what the old run left isn't this one's.
+                # CROSS JOIN: run by run, not every hour row in the file.
+                db.execute("DELETE FROM hours WHERE rowid IN (SELECT h.rowid FROM runs r "
+                           "CROSS JOIN hours h ON h.run = r.id "
+                           "AND h.hour < CAST(r.started / 3600 AS INTEGER) "
+                           "WHERE r.started >= ?)", ((start - 1440) * 60.0,))
+                db.execute(
+                    "INSERT INTO hours(run, hour, ttl, addr, sent, recv, rtt_sum, rtt_min, rtt_max, "
+                    "jit_sum, jit_n) SELECT run, minute / 60, ttl, addr, sum(sent), sum(recv), "
+                    "sum(rtt_sum), min(rtt_min), max(rtt_max), sum(jit_sum), sum(jit_n) FROM minutes "
+                    "WHERE minute >= ? AND minute < ? GROUP BY run, minute / 60, ttl, addr "
+                    # Rolled again (a mark that couldn't be read), an hour is replaced, not added to.
+                    "ON CONFLICT(run, hour, ttl, addr) DO UPDATE SET sent=excluded.sent, "
+                    "recv=excluded.recv, rtt_sum=excluded.rtt_sum, rtt_min=excluded.rtt_min, "
+                    "rtt_max=excluded.rtt_max, jit_sum=excluded.jit_sum, jit_n=excluded.jit_n",
+                    (start, stop))
+                db.execute("INSERT OR REPLACE INTO meta VALUES('hours_until', ?)", (str(stop),))
+            db.execute("COMMIT")
+        except sqlite3.Error as exc:
+            try:
+                db.execute("ROLLBACK")
+            except sqlite3.Error:
+                pass
+            # Off until the next clean-up, which tries again; meanwhile the
+            # size limit isn't held back for it.
+            self._rolling = False
+            if not self._roll_told:
+                self._roll_told = True
+                self._report(f"The history's hourly summaries couldn't be brought up to date ({exc}); "
+                             f"PingerPlot will try again in an hour.")
+            return
+        self._roll_told = False
+        self._rolling = stop < end
+        if stop > start:
+            took = max(1e-3, time.monotonic() - began)
+            self._roll_hours = max(1, min(24 * 31, int(self._roll_hours * _ROLL_TARGET_S / took)))
 
     @staticmethod
     def used_bytes(db: sqlite3.Connection) -> int:
@@ -1324,13 +1476,15 @@ class Recorder:
         it sooner than the days set for it: Settings showed 7 days of probes
         while the default 1 GB held 2.5 days of 25 targets' (2026-12 review,
         B3)."""
-        days = {"probes": "probe_days", "minutes": "summary_days", "events": "event_days"}
-        what = {"probes": "probes", "minutes": "minute summaries", "events": "events"}
+        days = {"probes": "probe_days", "minutes": "summary_days", "hours": "hour_days",
+                "events": "event_days"}
+        what = {"probes": "probes", "minutes": "minute summaries", "hours": "hourly summaries",
+                "events": "events"}
         for table in trimmed:
             if table in self._capped_told:
                 continue
             self._capped_told.add(table)
-            col = "minute * 60.0" if table == "minutes" else "t"
+            col = {"minutes": "minute * 60.0", "hours": "hour * 3600.0"}.get(table, "t")
             oldest = db.execute(f"SELECT min({col}) FROM {table}").fetchone()[0]
             back = f", and now go back {age_text(self._clock() - oldest)}" if oldest is not None else ""
             self._report(f"The history is at its size limit ({o['max_mb']:,} MB): its oldest "
@@ -1349,6 +1503,7 @@ class Reader:
     def __init__(self, folder: Optional[os.PathLike] = None) -> None:
         self.path = (Path(folder) if folder is not None else default_dir()) / DB_NAME
         self._db: Optional[sqlite3.Connection] = None
+        self._hours = False          # the file has the hourly table
 
     def _conn(self) -> Optional[sqlite3.Connection]:
         if self._db is None:
@@ -1371,6 +1526,9 @@ class Reader:
                 db.close()
                 return None
             db.row_factory = sqlite3.Row
+            # A file no copy of this version has written to yet has none.
+            self._hours = db.execute("SELECT 1 FROM sqlite_master WHERE type='table' "
+                                     "AND name='hours'").fetchone() is not None
             self._db = db
         return self._db
 
@@ -1475,9 +1633,11 @@ class Reader:
         if db is None:
             return out
         for table, col in _CAP_TABLES:
+            if table == "hours" and not self._hours:
+                continue
             oldest = db.execute(f"SELECT min({col}) FROM {table}").fetchone()[0]
             if oldest is not None:
-                out[table]["oldest"] = oldest * 60.0 if table == "minutes" else float(oldest)
+                out[table]["oldest"] = oldest * {"minutes": 60.0, "hours": 3600.0}.get(table, 1.0)
         for key, value in db.execute("SELECT key, value FROM meta"):
             table = key[len("capped_"):] if key.startswith("capped_") else ""
             if table in out:
@@ -1486,6 +1646,19 @@ class Reader:
                 except ValueError:
                     pass             # not one this program wrote
         return out
+
+    def hours_until(self) -> Optional[int]:
+        """How far the hourly roll-up reaches: every minute summary before
+        this minute (a whole hour) is in ``hours``, none after it is. None
+        for a file without the roll-up (yet)."""
+        db = self._conn()
+        if db is None or not self._hours:
+            return None
+        row = db.execute("SELECT value FROM meta WHERE key = 'hours_until'").fetchone()
+        try:
+            return int(row[0]) if row is not None else None
+        except (TypeError, ValueError):
+            return None
 
     def recorded_until(self, run: int, started: float, recent: float) -> float:
         """Where the record of a run that never ended stops (``recent``: how

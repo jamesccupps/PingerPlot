@@ -281,6 +281,226 @@ def test_ages_read_in_the_unit_that_suits(seconds, text):
     assert history.age_text(seconds) == text
 
 
+# --- the hourly roll-up (F9) ------------------------------------------------------
+
+H0 = (int(T0 // 60) // 60 + 1) * 60      # the first whole hour after T0, in minutes
+
+
+def _with_minutes(tmp_path, first, count, run=1, target="t", ttls=(1, 2)):
+    """A history with ``count`` minutes of one run from minute ``first``, as
+    a recorder writes them: 12 probes a minute at each of ``ttls``, one
+    lost a minute at the last, 10 + ttl ms; one minute in each hour has a
+    1 ms best and a 500 ms worst. Returns the rows written."""
+    rec = Recorder(tmp_path).start()
+    rec.close()
+    rows = []
+    for m in range(first, first + count):
+        for ttl in ttls:
+            recv = 11 if ttl == ttls[-1] else 12
+            odd = m % 60 == 7
+            rows.append((run, m, ttl, ttl, 12, recv, recv * (10.0 + ttl), 1.0 if odd else 9.0 + ttl,
+                         500.0 if odd else 20.0 + ttl, recv - 1.0, recv - 1))
+    db = _db(tmp_path)
+    db.execute("BEGIN")
+    db.execute("INSERT OR IGNORE INTO runs(id, target, mode, options, started, program) "
+               "VALUES(?, ?, 'icmp', '{}', ?, 'gui')", (run, target, first * 60.0))
+    db.executemany("INSERT INTO minutes VALUES(?,?,?,?,?,?,?,?,?,?,?)", rows)
+    db.execute("COMMIT")
+    db.close()
+    return rows
+
+
+def _expected_hours(rows, before):
+    """The rows as hours, rolled up by hand: those of minutes before ``before``."""
+    out = {}
+    for run, m, ttl, addr, sent, recv, rsum, rmin, rmax, jsum, jn in rows:
+        if m >= before:
+            continue
+        key = (run, m // 60, ttl, addr)
+        h = out.setdefault(key, [0, 0, 0.0, None, None, 0.0, 0])
+        h[0] += sent
+        h[1] += recv
+        h[2] += rsum
+        h[3] = rmin if h[3] is None else min(h[3], rmin)
+        h[4] = rmax if h[4] is None else max(h[4], rmax)
+        h[5] += jsum
+        h[6] += jn
+    return {k: tuple(v) for k, v in out.items()}
+
+
+def _hours(folder):
+    db = _db(folder)
+    try:
+        got = {tuple(r[:4]): tuple(r[4:]) for r in db.execute("SELECT * FROM hours")}
+        mark = db.execute("SELECT value FROM meta WHERE key = 'hours_until'").fetchone()
+    finally:
+        db.close()
+    return got, None if mark is None else int(mark[0])
+
+
+def _maintain_at(folder, t, **opts):
+    rec = Recorder(folder, clock=Clock(t), options=opts or None)
+    db = _db(folder)
+    try:
+        rec._maintain(db)
+    finally:
+        db.close()
+    return rec
+
+
+def test_hours_are_rolled_up_from_the_minutes_once_two_hours_old(tmp_path):
+    rows = _with_minutes(tmp_path, H0, 5 * 60)                 # five whole hours
+    now = (H0 + 4 * 60) * 60.0 + 30 * 60                       # half an hour into the fifth
+    _maintain_at(tmp_path, now)
+    got, mark = _hours(tmp_path)
+    assert mark == H0 + 2 * 60, "hours 1 and 2: the third ended only 1.5 hours ago"
+    assert got == _expected_hours(rows, H0 + 2 * 60)
+    (one,) = [v for k, v in got.items() if k == (1, H0 // 60, 2, 2)]
+    assert one[:2] == (720, 660) and one[3:5] == (1.0, 500.0), "the best and worst of the hour"
+    _maintain_at(tmp_path, (H0 + 7 * 60) * 60.0)               # the fifth hour, two hours on
+    got, mark = _hours(tmp_path)
+    assert mark == H0 + 5 * 60 and got == _expected_hours(rows, H0 + 5 * 60)
+
+
+def test_a_file_from_before_the_hourly_table_has_its_history_rolled_up(tmp_path, monkeypatch):
+    """1.8's file: no hours table, no marks. Opened by this version, every
+    hour of its minutes is rolled up, a transaction at a time, while
+    recording carries on."""
+    rows = _with_minutes(tmp_path, H0, 30 * 60)                # 30 hours
+    db = _db(tmp_path)
+    db.execute("DROP TABLE hours")
+    db.execute("DELETE FROM meta WHERE key IN ('layout', 'hours_until')")
+    db.close()
+    monkeypatch.setattr(history, "_ROLL_HOURS", 4)
+    monkeypatch.setattr(history, "_ROLL_TARGET_S", 1e-9)       # and no growing past 4: several steps
+    steps = []
+    real = Recorder._roll_up
+    monkeypatch.setattr(Recorder, "_roll_up", lambda self, *a: (steps.append(1), real(self, *a))[1])
+    rec = Recorder(tmp_path, clock=Clock((H0 + 40 * 60) * 60.0)).start()
+    run = rec.begin_run("t", "icmp", None, {})
+    rec.event(run, T0, "info", "recorded meanwhile")
+    assert rec.flush()
+    deadline = time.monotonic() + 10
+    while rec._rolling or len(steps) < 8:
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    rec.close()
+    got, mark = _hours(tmp_path)
+    assert mark == H0 + 30 * 60 and got == _expected_hours(rows, mark)
+    assert len(steps) >= 8, "4 hours at a time"
+    db = _db(tmp_path)
+    meta = dict(db.execute("SELECT key, value FROM meta"))
+    db.close()
+    assert meta["layout"] == str(history.LAYOUT_VERSION)
+    # 1.8 and before refuse a file whose schema number is above theirs (1):
+    # they must go on recording into this one.
+    assert meta["schema"] == "1" == str(history.SCHEMA_VERSION)
+    assert [e["text"] for e in Reader(tmp_path).events()] == ["recorded meanwhile"]
+
+
+def test_two_programs_roll_each_hour_up_once(tmp_path):
+    rows = _with_minutes(tmp_path, H0, 6 * 60)
+    now = (H0 + 8 * 60) * 60.0
+    _maintain_at(tmp_path, now)
+    Recorder(tmp_path, clock=Clock(now), program="headless")._roll_up(_db(tmp_path), now)
+    got, _mark = _hours(tmp_path)
+    assert got == _expected_hours(rows, H0 + 6 * 60)
+
+
+def test_a_clock_far_ahead_doesnt_carry_the_roll_up_past_what_was_recorded(tmp_path):
+    """The mark a year on, nothing recorded after the clock was put right
+    would ever have been rolled up."""
+    _with_minutes(tmp_path, H0, 90)                            # an hour and a half
+    _maintain_at(tmp_path, T0 + 400 * 86400)
+    _got, mark = _hours(tmp_path)
+    assert mark == H0 + 2 * 60, "the hour the newest minute is in, no further"
+
+
+def test_clear_history_clears_the_hours_and_starts_the_roll_up_over(tmp_path):
+    _with_minutes(tmp_path, H0, 3 * 60)
+    _maintain_at(tmp_path, (H0 + 6 * 60) * 60.0)
+    assert _hours(tmp_path)[0]
+    rec = _rec(tmp_path)
+    rec.clear()
+    rec.close()
+    assert _hours(tmp_path) == ({}, None)
+
+
+def test_hours_have_their_own_retention_and_keep_their_runs(tmp_path):
+    rows = _with_minutes(tmp_path, H0, 3 * 60)
+    db = _db(tmp_path)
+    db.execute("UPDATE runs SET ended = ?", ((H0 + 3 * 60) * 60.0,))
+    db.close()
+    later = (H0 + 3 * 60) * 60.0 + 40 * 86400                  # 40 days on
+    _maintain_at(tmp_path, (H0 + 6 * 60) * 60.0)
+    _maintain_at(tmp_path, later, summary_days=30, probe_days=7, event_days=30, hour_days=365)
+    got, _mark = _hours(tmp_path)
+    assert got == _expected_hours(rows, H0 + 3 * 60), "kept a year"
+    db = _db(tmp_path)
+    assert db.execute("SELECT count(*) FROM minutes").fetchone()[0] == 0, "minutes: 30 days"
+    assert db.execute("SELECT count(*) FROM runs").fetchone()[0] == 1, "its run with them"
+    db.close()
+    _maintain_at(tmp_path, later, hour_days=30)
+    assert _hours(tmp_path)[0] == {}
+
+
+def test_the_size_limit_weighs_the_hours_too(tmp_path):
+    _with_minutes(tmp_path, H0, 100 * 60, ttls=range(1, 16))     # 100 hours of 15 hops
+    _maintain_at(tmp_path, (H0 + 200 * 60) * 60.0)
+    db = _db(tmp_path)
+    db.execute("DELETE FROM minutes")
+    db.execute("PRAGMA incremental_vacuum")
+    rec = Recorder(tmp_path, clock=Clock())
+    try:
+        assert rec._cap(db, Recorder.used_bytes(db) - 4096) == ["hours"]
+    finally:
+        db.close()
+    ext = Reader(tmp_path).extent()
+    assert ext["hours"]["capped"] == T0 and ext["hours"]["oldest"] > H0 * 60.0, "the oldest went"
+
+
+def test_the_clean_up_waits_for_an_older_files_minutes_to_be_rolled_up(tmp_path, monkeypatch):
+    """The first to go, by age or by the size limit, are the oldest minutes:
+    deleted while an older file's history is still being rolled up, they'd
+    never be in the hours."""
+    rows = _with_minutes(tmp_path, H0, 10 * 60)
+    monkeypatch.setattr(history, "_ROLL_HOURS", 2)
+    monkeypatch.setattr(history, "_ROLL_TARGET_S", 1e-9)
+    rec = Recorder(tmp_path, clock=Clock(H0 * 60.0 + 366 * 86400))     # past the minutes' year
+    capped = []
+    rec._cap = lambda _db, limit: capped.append(limit) or []
+    db = _db(tmp_path)
+    try:
+        rec._maintain(db)
+        assert rec._rolling and capped == []
+        assert db.execute("SELECT count(*) FROM minutes").fetchone()[0] == len(rows)
+        while rec._rolling:
+            rec._roll_up(db, rec._clock())
+        rec._maintain(db)
+        assert len(capped) == 1
+        assert db.execute("SELECT count(*) FROM minutes").fetchone()[0] == 0
+    finally:
+        db.close()
+    assert _hours(tmp_path)[0] == _expected_hours(rows, H0 + 10 * 60)
+
+
+def test_how_far_back_the_hours_go_and_how_far_the_roll_up_has_come(tmp_path):
+    _with_minutes(tmp_path, H0, 3 * 60)
+    r = Reader(tmp_path)
+    assert r.hours_until() is None and r.extent()["hours"]["oldest"] is None
+    r.close()
+    _maintain_at(tmp_path, (H0 + 6 * 60) * 60.0)
+    r = Reader(tmp_path)
+    assert r.hours_until() == H0 + 3 * 60 and r.extent()["hours"]["oldest"] == H0 * 60.0
+    r.close()
+    db = _db(tmp_path)
+    db.execute("DROP TABLE hours")                             # 1.8's file, never opened by this version
+    db.close()
+    r = Reader(tmp_path)
+    assert r.hours_until() is None and r.extent()["hours"] == {"oldest": None, "capped": None}
+    r.close()
+
+
 # --- the window and the headless runner on one PC (2026-12 review, B6) ----------
 
 def _probes_aged(rec, now, ages):
@@ -328,7 +548,7 @@ def test_what_a_runners_config_sets_is_its_own(tmp_path, monkeypatch):
     gui.close()
     head = history.open_recorder({"recording": {"probe_days": 3}}, "headless")
     head.close()
-    assert head.follows == ("summary_days", "event_days", "max_mb")
+    assert head.follows == ("summary_days", "hour_days", "event_days", "max_mb")
     db = sqlite3.connect(head.path, isolation_level=None)
     try:
         o = head._retention(db)
