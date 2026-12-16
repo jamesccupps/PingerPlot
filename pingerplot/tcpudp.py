@@ -393,16 +393,20 @@ def probe(
         probe_sock.setblocking(False)
         if not _bind_source(probe_sock, local_ip, strict_source):
             return _NO_SOURCE
+        try:
+            dest = inet.sockaddr(dest_ip, port)     # before the clock: a getaddrinfo for IPv6
+        except OSError:
+            return PingResult(IP_REQ_TIMED_OUT, None, None, False)
 
         start = time.perf_counter()
         if mode == "tcp":
             try:
-                probe_sock.connect_ex(inet.sockaddr(dest_ip, port))
+                probe_sock.connect_ex(dest)
             except OSError:
                 pass
         else:
             try:
-                probe_sock.sendto(payload or b"\x00", inet.sockaddr(dest_ip, port))
+                probe_sock.sendto(payload or b"\x00", dest)
             except OSError:
                 pass
         src_port = probe_sock.getsockname()[1]

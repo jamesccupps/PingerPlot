@@ -319,3 +319,17 @@ def test_an_ipv6_source_this_machine_does_not_hold_is_refused_live():
 def test_marking_and_a_hop_limit_of_one_still_reach_loopback():
     r = icmp_posix.ping("::1", ttl=1, timeout_ms=2000, tos=icmp.dscp_to_tos(46))
     assert r.reached
+
+
+def test_the_address_is_resolved_before_the_clock_starts(recorder, monkeypatch):
+    """For IPv6 the socket address comes from getaddrinfo, which lets other
+    threads run: between the clock and the send it would be timed as
+    network latency."""
+    order = []
+    real_sockaddr = icmp_posix.inet.sockaddr
+    real_clock = icmp_posix.time.perf_counter
+    monkeypatch.setattr(icmp_posix.inet, "sockaddr",
+                        lambda *a: order.append("sockaddr") or real_sockaddr(*a))
+    monkeypatch.setattr(icmp_posix.time, "perf_counter", lambda: order.append("clock") or real_clock())
+    icmp_posix.ping(DEST, ttl=2, timeout_ms=200)
+    assert order.index("sockaddr") < order.index("clock")

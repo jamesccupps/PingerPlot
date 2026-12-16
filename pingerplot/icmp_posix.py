@@ -452,12 +452,18 @@ def ping(
         sock.setblocking(False)
 
         packet = (build_echo6 if v6 else build_echo)(ident, seq, payload)
+        try:
+            # Before the clock starts: for IPv6 this is a getaddrinfo, which
+            # lets other threads run.
+            dest = inet.sockaddr(dest_ip, 0)
+        except OSError as exc:
+            return PingResult(_send_failure_status(exc), None, None, False)
         start = time.perf_counter()
         # Last thing before the send: from here to the syscall this thread
         # holds the GIL throughout, so the stamp is not delayed by anyone.
         sent_ns = time.time_ns() if stamped else None
         try:
-            sock.sendto(packet, inet.sockaddr(dest_ip, 0))
+            sock.sendto(packet, dest)
         except OSError as exc:
             return PingResult(_send_failure_status(exc), None, None, False)
 

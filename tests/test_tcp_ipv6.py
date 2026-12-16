@@ -172,3 +172,17 @@ def test_a_zone_goes_into_the_destination(monkeypatch, no_capture):
     tcpudp.probe("fe80::9%4", 64, 500, "tcp", 443, "fe80::10%4")
     s, = _Recorder.made
     assert s.connected[3] == 4 and s.bound[3] == 4
+
+
+def test_the_address_is_resolved_before_the_clock_starts(monkeypatch, no_capture):
+    order = []
+    real_sockaddr = tcpudp.inet.sockaddr
+    real_clock = tcpudp.time.perf_counter
+    monkeypatch.setattr(tcpudp.socket, "socket", _Recorder)
+    monkeypatch.setattr(tcpudp, "_one_syn", lambda sock, timeout_ms: True)
+    monkeypatch.setattr(tcpudp.select, "select", lambda r, w, x, t: ([], w, []))
+    monkeypatch.setattr(tcpudp.inet, "sockaddr",
+                        lambda ip, port=0: order.append(("sockaddr", port)) or real_sockaddr(ip, port))
+    monkeypatch.setattr(tcpudp.time, "perf_counter", lambda: order.append("clock") or real_clock())
+    tcpudp.probe("2001:db8::9", 7, 500, "tcp", 443, "2001:db8::10")
+    assert order.index(("sockaddr", 443)) < order.index("clock")
