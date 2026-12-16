@@ -235,13 +235,14 @@ def format_comparison(cmp_: Comparison, baseline_label: str = "baseline") -> Lis
     dialog renders the same data and can use the nicer glyphs, because Tk is
     Unicode all the way down.
     """
+    aw = max([16] + [len(r.address or "*") + 1 for r in cmp_.rows])    # IPv6: up to 39
     lines = [
         "",
         f"{cmp_.target or 'path'}: now vs {baseline_label}",
         f"  {cmp_.summary()}",
-        f"  {'Hop':>3}  {'Address':<16} {'Loss%':>7}{'+/-':>8}  "
+        f"  {'Hop':>3}  {'Address':<{aw}} {'Loss%':>7}{'+/-':>8}  "
         f"{'Avg ms':>7}{'+/-':>8}  Verdict",
-        "  " + "-" * 74,
+        "  " + "-" * (58 + aw),
     ]
     for r in cmp_.rows:
         side = r.now or r.base
@@ -251,7 +252,7 @@ def format_comparison(cmp_: Comparison, baseline_label: str = "baseline") -> Lis
         if r.verdict == REROUTED and r.base and r.now:
             note = f"rerouted {r.base.address} -> {r.now.address}"
         lines.append(
-            f"  {r.ttl:>3}  {(r.address or '*'):<16} {_fmt(loss)}{_fmt_delta(r.d_loss)}  "
+            f"  {r.ttl:>3}  {(r.address or '*'):<{aw}} {_fmt(loss)}{_fmt_delta(r.d_loss)}  "
             f"{_fmt(avg)}{_fmt_delta(r.d_avg)}  {note}"
         )
     return lines

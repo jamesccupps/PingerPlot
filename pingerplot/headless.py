@@ -415,19 +415,22 @@ def format_report(name: str, monitor: Monitor) -> List[str]:
         proto += f", DSCP {monitor.dscp}"
     if monitor.source_ip:
         proto += f", from {monitor.source_ip}"
+    # As wide as the longest address: an IPv6 one is up to 39 characters,
+    # and a fixed 16 pushed every column after it out of line.
+    aw = max([16] + [len(r["ip"]) + 1 for r in rows])
     lines = [
         "",
         head,
         f"  {proto}, {monitor.interval:g}s interval, {monitor.timeout_ms}ms timeout"
         f"{'' if monitor.reached_target else '   *** destination never answered ***'}",
-        f"  {'Hop':>3}  {'Address':<16} {'Loss':>6} {'Sent':>5} {'Last':>6} "
+        f"  {'Hop':>3}  {'Address':<{aw}} {'Loss':>6} {'Sent':>5} {'Last':>6} "
         f"{'Avg':>6} {'Med':>6} {'95th':>6} {'Best':>6} {'Wrst':>6} {'Jitr':>6}  Hostname",
-        "  " + "-" * 106,
+        "  " + "-" * (90 + aw),
     ]
     for r in rows:
         marker = "*" if r["is_dest"] else " "
         lines.append(
-            f" {marker}{r['hop']:>3}  {r['ip']:<16} {r['loss_pct']:>5.1f}% "
+            f" {marker}{r['hop']:>3}  {r['ip']:<{aw}} {r['loss_pct']:>5.1f}% "
             f"{r['sent']:>5} {_num(r['last'])} {_num(r['avg'])} {_num(r['p50'])} "
             f"{_num(r['p95'])} {_num(r['best'])} {_num(r['worst'])} {_num(r['jitter'])}  {r['hostname']}"
         )

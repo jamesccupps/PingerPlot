@@ -300,7 +300,7 @@ def bind_context_menu(widget, at_pointer: Callable, at_keyboard: Callable) -> No
             pass
 
 
-def fit_columns(tree: ttk.Treeview, flex: Dict[str, Tuple[int, int]]) -> None:
+def fit_columns(tree: ttk.Treeview, flex: Dict[str, Tuple[int, int]]) -> Callable[..., None]:
     """Keep every column of ``tree`` on screen: the columns not in ``flex``
     keep their width, and the ``flex`` ones (key -> (preferred, minimum),
     screen pixels) share what's left, each shortening toward its minimum
@@ -309,7 +309,8 @@ def fit_columns(tree: ttk.Treeview, flex: Dict[str, Tuple[int, int]]) -> None:
     ttk's own ``stretch`` only hands out spare width; it doesn't take it
     back when the table is narrower than its columns, so a long table simply
     lost its right-hand columns (the hop table's numbers, once Location and
-    Network joined it)."""
+    Network joined it). Returns the fitting, for a caller that widens a
+    fixed column itself."""
     for key in flex:
         tree.column(key, stretch=False)
 
@@ -332,6 +333,7 @@ def fit_columns(tree: ttk.Treeview, flex: Dict[str, Tuple[int, int]]) -> None:
                 share = minimum
             tree.column(key, width=max(minimum, int(share)))
     tree.bind("<Configure>", fit, add="+")
+    return fit
 
 
 def side_scroll(tree: ttk.Treeview, parent) -> ttk.Scrollbar:

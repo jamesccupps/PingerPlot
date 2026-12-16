@@ -56,9 +56,10 @@ COLORS: Dict[str, str] = {}
 # ten columns fit the detail pane at the window's minimum size. Worst and
 # Jitter were 56 px; 50 holds their headings and values, and the 12 px went
 # to Median and 95th.
+ADDRESS_WIDTH = 118        # an IPv4 address; _fit_address widens it for IPv6
 COLUMNS = [
     ("ttl", "Hop", 44, "center"),
-    ("address", "Address", 118, "w"),
+    ("address", "Address", ADDRESS_WIDTH, "w"),
     ("hostname", "Hostname", 170, "w"),
     ("place", "Location", 120, "w"),
     ("network", "Network", 175, "w"),
@@ -732,8 +733,9 @@ class App:
             self.tree.heading(key, text=title, anchor=anchor if anchor != "center" else "center")
             self.tree.column(key, width=S(width), anchor=anchor, stretch=False,
                              minwidth=S(TEXT_MIN.get(key, width)))
-        fit_columns(self.tree, {key: (S(width), S(TEXT_MIN[key]))
-                                for key, _t, width, _a in COLUMNS if key in TEXT_MIN})
+        self._fit_hops = fit_columns(self.tree, {key: (S(width), S(TEXT_MIN[key]))
+                                                 for key, _t, width, _a in COLUMNS if key in TEXT_MIN})
+        self._address_width = S(ADDRESS_WIDTH)
         self.tree.bind("<ButtonRelease-1>", self._on_user_select)
         self.tree.bind("<KeyRelease-Up>", self._on_user_select)
         self.tree.bind("<KeyRelease-Down>", self._on_user_select)
@@ -1716,7 +1718,8 @@ class App:
             return
         path = filedialog.asksaveasfilename(
             title="Export hop statistics", defaultextension=".csv",
-            initialfile=f"pingerplot_{target_input or 'route'}.csv",
+            # An IPv6 address's colons aren't allowed in a Windows file name.
+            initialfile=f"pingerplot_{target_input or 'route'}.csv".replace(":", "_"),
             filetypes=[("CSV files", "*.csv"), ("All files", "*.*")])
         if not path:
             return
@@ -1782,7 +1785,7 @@ class App:
             return
         path = filedialog.asksaveasfilename(
             title="Save session", defaultextension=".json",
-            initialfile=f"pingerplot_{data.get('target_input') or 'session'}.json",
+            initialfile=f"pingerplot_{data.get('target_input') or 'session'}.json".replace(":", "_"),
             filetypes=[("PingerPlot session", "*.json"), ("All files", "*.*")])
         if not path:
             return
@@ -1883,8 +1886,11 @@ class App:
         card.pack(side="top", fill="both", expand=True, pady=(S(10), 0))
         cols = ("ttl", "address", "loss", "d_loss", "avg", "d_avg", "verdict")
         tree = ttk.Treeview(card, columns=cols, show="headings", selectmode="browse")
+        # Logical pixels, like the rest: as wide as the longest address (IPv6).
+        longest = max((self._text_px(r.address) for r in cmp_.rows if r.address), default=0)
+        address_width = max(150, round((longest + S(16)) / self.look.scale))
         for key, title, width, anchor in (
-            ("ttl", "Hop", 44, "center"), ("address", "Address", 150, "w"),
+            ("ttl", "Hop", 44, "center"), ("address", "Address", address_width, "w"),
             ("loss", "Loss", 62, "e"), ("d_loss", "Δ Loss", 74, "e"),
             ("avg", "Avg ms", 70, "e"), ("d_avg", "Δ Avg", 74, "e"),
             ("verdict", "Change", 260, "w"),
@@ -2245,10 +2251,28 @@ class App:
             else:
                 self.tree.insert("", "end", iid=iid, values=values, tags=(tag,))
         self._last_ttl = last_ttl
+        self._fit_address(max((v.address or "" for v in views), key=len, default=""))
         if not self._pinned and last_ttl is not None:
             self._selected_ttl = last_ttl
             if self.tree.exists(str(last_ttl)):
                 self.tree.selection_set(str(last_ttl))
+
+    def _text_px(self, text: str) -> int:
+        """How wide ``text`` is in a table's font, in screen pixels."""
+        return int(self.root.tk.call("font", "measure", self.look.font(), text))
+
+    def _fit_address(self, longest: str) -> None:
+        """The Address column, as wide as the longest address in it: IPv6
+        ones run to 39 characters, and the width that holds IPv4's 15 cut
+        them off. Back to that width when they're gone; the text columns
+        give up the room (fit_columns), never the numbers."""
+        need = self.s(ADDRESS_WIDTH)
+        if len(longest) > 15:
+            need = max(need, self._text_px(longest) + self.s(16))
+        if need != self._address_width:
+            self._address_width = need
+            self.tree.column("address", width=need)
+            self._fit_hops()
 
     def _events_time_width(self, dated: bool) -> None:
         """The Time column: as wide as a time, or a day and a time once the
