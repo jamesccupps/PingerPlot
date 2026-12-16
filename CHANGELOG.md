@@ -4,6 +4,26 @@ All notable changes to PingerPlot are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/).
 
+## [Unreleased]
+
+### Fixed
+
+- **In TCP mode, path loss read as latency.** Windows resends an unanswered
+  SYN after about a second, and a handshake that completed on the resend was
+  timed from the first: lost probes showed as samples of about 1,000 ms. On
+  Windows each TCP probe is now one SYN, answered or not; on Linux, which
+  can't be told to send only one, a handshake that needed a resent SYN counts
+  as lost.
+
+### Changed
+
+- **TCP mode keeps the reply timeout you set.** It was raised to at least
+  3000 ms because Windows took about 2 s to report a closed port, so a round
+  with a silent hop took 3 s and "probe every 1 s" ran every 3 s. With one SYN
+  per probe a closed port is reported when the refusal arrives (0.1 ms on
+  loopback, from 2,053 ms). The 3 s minimum is kept only on a Windows where
+  that isn't possible.
+
 ## [1.8.0] — 2026-12-16
 
 What PingerPlot does when a destination stops answering, gets lossy or was
@@ -1310,6 +1330,7 @@ have relied on — see **Changed** before comparing old exports with new ones.
 
 - Initial public release.
 
+[Unreleased]: https://github.com/jamesccupps/PingerPlot/compare/v1.8.0...HEAD
 [1.8.0]: https://github.com/jamesccupps/PingerPlot/releases/tag/v1.8.0
 [1.7.2]: https://github.com/jamesccupps/PingerPlot/releases/tag/v1.7.2
 [1.7.1]: https://pypi.org/project/pingerplot/1.7.1/

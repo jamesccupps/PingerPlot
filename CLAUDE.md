@@ -140,8 +140,12 @@ site-packages enabled; `py -3.12` matches the release build). Linux needs
 - **Source IP** is checked up front in every mode (`tcpudp.source_problem()`); TCP/UDP probes bind strictly when
   the user chose the address and report `ERROR_INVALID_NETNAME` (1214) per probe if it goes away, like the Windows
   ICMP API does. An auto-detected source falls back as before.
-- **TCP timeout floor 3000 ms**: Windows surfaces a RST only after retrying the SYN (~2 s); below that a closed port
-  looks like an unreachable host. `TCP_MAXRT` replaces the refusal with a timeout, so it doesn't help.
+- **One SYN per TCP probe** (`tcpudp._one_syn`): `SIO_TCP_INITIAL_RTO` (ctypes `WSAIoctl`, before `connect()`) with
+  `MaxSynRetransmissions` = 0xFE (no resends) and `Rtt` = the probe timeout. Without it Windows resends the SYN at
+  +1 s and retries a refusal twice (~2 s), so loss read as ~1,000 ms samples and a closed port took 2 s. With it a
+  refusal is still `WSAECONNREFUSED`, at once (`TCP_MAXRT` turned it into a timeout). Linux can't send just one
+  (`TCP_SYNCNT` >= 1): `_syn_resent` reads `TCP_INFO` `tcpi_total_retrans` and a handshake on a resend is lost. The
+  3000 ms **TCP timeout floor** applies only where `monitor.tcp_refusal_is_slow()` (Windows without the option).
 - **POSIX timing**: with `SO_TIMESTAMPNS` the RTT is the kernel's receive stamp minus `time.time_ns()` taken just
   before `sendto`; a stepped clock falls back to `perf_counter`. Python doesn't export the constant: 35
   (asm-generic) only on architectures known to use it. macOS and TCP/UDP time in user space.

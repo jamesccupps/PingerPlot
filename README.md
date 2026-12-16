@@ -280,16 +280,14 @@ Without admin, a full TCP/UDP traceroute is refused with a message rather than s
 Every probe goes to the port you set, TCP and UDP alike, so the trace follows the path that port's traffic takes.
 An *open* UDP port stays silent and reads as a timeout, so prefer TCP for a definitive "the service is up".
 
-> **TCP reply timeout.** Windows doesn't hand a connecting socket the RST the moment it arrives: it finishes
-> retransmitting the SYN first, about 2 s. Below that a *closed* port is indistinguishable from an unreachable
-> host, which is the wrong answer in the commonest case of all ("the service is down but the box is fine"). TCP
-> mode therefore waits at least 3000 ms and says so in Events. `TCP_MAXRT` doesn't help: it replaces
-> `WSAECONNREFUSED` with `WSAETIMEDOUT` and destroys the very distinction the probe exists to draw. Those 2 s are
-> Windows' delay, not a round trip, so a refusal has no latency: it's a lost probe marked "port closed".
->
-> **Loss can read as latency in TCP mode.** Windows resends a lost SYN after about a second on the same
-> connection, and a handshake that completes on the second try is timed from the first. Path loss therefore shows
-> up as samples of about 1,000 ms more than as lost probes. ICMP mode counts it as loss.
+> **One SYN per probe.** By default Windows resends an unanswered SYN after about a second, and answers a refusal
+> by trying again twice before it tells the program, about 2 s. A handshake completed on a resent SYN would be
+> timed from the first, so path loss would read as ~1,000 ms samples, and a closed port would take 2 s to show. On
+> Windows each TCP probe is therefore one SYN (`SIO_TCP_INITIAL_RTO` with no resends): a lost SYN is a lost probe,
+> and a closed port is reported when the refusal arrives. Linux can't be told to send only one SYN, so a handshake
+> that needed a resent one counts as lost. A refused connection has no latency: it's a lost probe marked "port
+> closed". On a Windows where the option doesn't take, TCP mode waits at least 3000 ms for a refusal to show, and
+> says so in Events.
 
 **ICMP for watching, TCP for checking.** For a target you leave running, use ICMP:
 
