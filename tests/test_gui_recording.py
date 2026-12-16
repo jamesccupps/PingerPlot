@@ -119,3 +119,54 @@ def test_windows_ending_the_session_saves_what_was_measured(app, tmp_path):
     assert row["sent"] == 1
     assert "targets" in _settings_file(tmp_path), "and the settings, as before"
     rec.end_run(run)
+
+
+# --- how far back the history really goes (2026-12 review, B3) -----------------
+
+DAY = 86400.0
+
+
+def _extent(probes=None, minutes=None, capped=()):
+    out = {k: {"oldest": None, "capped": None} for k in ("probes", "minutes", "events")}
+    now = 1_800_000_000.0
+    if probes is not None:
+        out["probes"]["oldest"] = now - probes * DAY
+    if minutes is not None:
+        out["minutes"]["oldest"] = now - minutes * DAY
+    for k in capped:
+        out[k]["capped"] = now - 3600
+    return out, now
+
+
+def test_settings_say_how_far_back_and_that_the_size_limit_decides():
+    ext, now = _extent(probes=2.4, minutes=25, capped=("probes",))
+    text = gui_recording.describe_storage(1024 ** 3, ext, history.DEFAULTS, now)
+    assert text.startswith("Using 1.0 GB. Goes back: probes 2.4 days, minute summaries 25 days.")
+    assert "The size limit is deleting probes sooner than the days set above" in text
+
+
+def test_a_young_history_isnt_blamed_on_the_size_limit():
+    ext, now = _extent(probes=2.4, minutes=2.4)
+    text = gui_recording.describe_storage(50 * 1024 ** 2, ext, history.DEFAULTS, now)
+    assert "size limit" not in text and "probes 2.4 days" in text
+    ext, now = _extent(probes=7, minutes=25, capped=("probes",))     # limit raised since: days decide again
+    assert "size limit" not in gui_recording.describe_storage(1, ext, history.DEFAULTS, now)
+    assert gui_recording.describe_storage(0, None, history.DEFAULTS, now) == "Nothing recorded yet"
+
+
+def test_the_recording_card_shows_how_far_back(app, monkeypatch):
+    rec = app.recorder
+    now = time.time()
+    run = rec.begin_run("example.com", "icmp", None, {})
+    rec.probe(run, now - 3 * 3600, 1, 1, "198.51.100.1", 5.0, 0)
+    rec.end_run(run)
+    rec.flush()
+    monkeypatch.setattr(gui_recording.ttk.Label, "winfo_viewable", lambda self: True, raising=False)
+    app._show_page("settings")
+    deadline = time.monotonic() + 10
+    while time.monotonic() < deadline and not any("Goes back: probes 3 hours" in t
+                                                  for t in _texts(app.settings_page)):
+        while not app._ui_jobs.empty():
+            app._ui_jobs.get()()
+        time.sleep(0.02)
+    assert any("Goes back: probes 3 hours" in t for t in _texts(app.settings_page))

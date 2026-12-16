@@ -11,9 +11,10 @@ import os
 import subprocess
 import sys
 import threading
+import time
 import tkinter as tk
 from tkinter import messagebox, ttk
-from typing import Dict
+from typing import Dict, Optional
 
 from . import history
 from .gui_widgets import section, setting_row
@@ -72,6 +73,37 @@ def _fmt_size(n: int) -> str:
     return f"{n / 1024 ** 3:.1f} GB"
 
 
+_KINDS = (("probes", "probes", "probe_days"), ("minutes", "minute summaries", "summary_days"),
+          ("events", "events", "event_days"))
+
+
+def describe_storage(used: int, extent: Optional[dict], options: dict, now: float) -> str:
+    """The line under "Stored in": the size on disk, how far back each kind
+    of data really goes, and whether the size limit is deleting any sooner
+    than the days set for it. Settings showed 7 days of probes while the
+    default 1 GB held 2.5 days of 25 targets' (2026-12 review, B3)."""
+    if not used:
+        return "Nothing recorded yet"
+    text = f"Using {_fmt_size(used)}."
+    if not extent:
+        return text
+    back, capped = [], []
+    for table, label, days in _KINDS:
+        oldest, cut = extent[table]["oldest"], extent[table]["capped"]
+        if oldest is None:
+            continue
+        back.append(f"{label} {history.age_text(now - oldest)}")
+        # An hour's slack: the hourly clean-up lets the oldest run that far past its days.
+        if cut is not None and now - oldest < options[days] * 86400 - 3600:
+            capped.append(label)
+    if back:
+        text += " Goes back: " + ", ".join(back) + "."
+    if capped:
+        text += (f" The size limit is deleting {' and '.join(capped)} sooner than the days set "
+                 f"above: raise it to keep more.")
+    return text
+
+
 def build_section(parent, look, app) -> None:
     """The Recording card. ``app`` provides ``recording`` (RecordingVars),
     ``recorder`` and ``clear_history()``."""
@@ -101,7 +133,9 @@ def build_section(parent, look, app) -> None:
     setting_row(card, look, "Keep events and routes for (days)", "",
                 spin(rv["event_days"], 1, 3650))
     setting_row(card, look, "Size limit (MB)",
-                "Past it, the oldest probes go first, then summaries, then events.",
+                "Past it, the oldest of whichever kind takes the most room is deleted first: "
+                "probes, until the minute summaries take as much. \"Stored in\" below says how "
+                "far back each kind really goes.",
                 spin(rv["max_mb"], 50, 100_000, 50))
 
     # Advanced: what to record, behind a button so the defaults (everything)
@@ -143,8 +177,31 @@ def build_section(parent, look, app) -> None:
                    command=app.clear_history).pack(side="left", padx=(S(6), 0))
         return box
     where = setting_row(card, look, "Stored in", str(folder), storage)
-    size = ttk.Label(where, text="", style="Card.Muted.TLabel")
+    size = ttk.Label(where, text="", style="Card.Muted.TLabel", wraplength=S(460), justify="left")
     size.grid(row=2, column=0, sticky="w", pady=(S(2), 0))
+    state = {"used": 0, "extent": None, "reading": False}
+
+    def show():
+        size.configure(text=describe_storage(state["used"], state["extent"],
+                                             rv.options(), time.time()))
+
+    def read_extent():
+        # Off the window's thread: the file may be busy with the other program's clean-up.
+        reader = history.Reader(folder)
+        try:
+            extent = reader.extent()
+        except Exception:  # a locked or damaged file: the size alone, as before
+            extent = None
+        finally:
+            reader.close()
+
+        def done():
+            state["extent"], state["reading"] = extent, False
+            try:
+                show()
+            except tk.TclError:
+                pass
+        app._post(done)
 
     def refresh():
         try:
@@ -152,8 +209,11 @@ def build_section(parent, look, app) -> None:
                 return
         except tk.TclError:
             return
-        used = history.disk_bytes(folder)
-        size.configure(text=f"Using {_fmt_size(used)}" if used else "Nothing recorded yet")
+        state["used"] = history.disk_bytes(folder)
+        show()
+        if state["used"] and not state["reading"] and size.winfo_viewable():
+            state["reading"] = True
+            threading.Thread(target=read_extent, name="history-extent", daemon=True).start()
         size.after(_SIZE_REFRESH_MS, refresh)
     refresh()
 

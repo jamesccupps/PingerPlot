@@ -68,6 +68,11 @@ _MAX_NAMES = 10_000       # router names held while the file can't be written
 _RUN_ITEMS = ("begin", "target_ip", "route", "end", "name", "clear")   # never dropped: see note()
 _REOPEN_S = (20.0, 300.0)  # a file that can't be opened is tried again: first after, at most every
 _MAINTAIN_EVERY_S = 3600  # retention and the size cap, hourly (and at open)
+_CAP_TABLES = (("probes", "t"), ("minutes", "minute"), ("events", "t"))
+# What a row takes on disk, its index entries included, as measured on a
+# real history (2026-12): what the size cap weighs the tables by. Events
+# vary with their text; they are rarely the bulk.
+_ROW_BYTES = {"probes": 54, "minutes": 95, "events": 150}
 NO_REPLY = 0              # addrs id for a probe nobody answered
 MAX_QUEUED = 100_000      # probes/events waiting for the writer (~4 h of one 15-hop target)
 
@@ -244,6 +249,19 @@ def disk_bytes(folder: Optional[os.PathLike] = None) -> int:
     return total
 
 
+def age_text(seconds: float) -> str:
+    """How far back, in the unit that reads best: hours under two days."""
+    minutes = max(0.0, seconds) / 60
+    if minutes < 60:
+        n = max(1, round(minutes))
+        return f"{n} minute{'s' if n != 1 else ''}"
+    if minutes < 48 * 60:
+        n = round(minutes / 60)
+        return f"{n} hour{'s' if n != 1 else ''}"
+    days = minutes / 1440
+    return f"{days:.1f} days" if days < 10 else f"{days:.0f} days"
+
+
 def _recorded_until(db: sqlite3.Connection, run: int, started: float,
                     recent: Optional[float] = None, whole: bool = False) -> float:
     """Where a run's record ends: its last probe where probes are kept,
@@ -356,6 +374,7 @@ class Recorder:
         self._dropping = False     # probes are being dropped (see _put_bulk)
         self._off_reason = ""      # why the file couldn't be opened, while it can't
         self._damage: Optional[BaseException] = None   # a damaged file not yet set aside
+        self._capped_told: set = set()   # kinds of data the size limit was said to be deleting
         # A run's handle is issued here, not by the database: waiting for a
         # row id would block the monitor whenever the writer is busy (an
         # hourly clean-up of a large file), and a run that gave up waiting
@@ -838,6 +857,9 @@ class Recorder:
             marks = ",".join("?" * len(active))
             for table in ("probes", "minutes", "events"):
                 db.execute(f"DELETE FROM {table}")
+            # What the size limit deleted is gone with the rest: no longer its doing.
+            db.execute("DELETE FROM meta WHERE key IN ('capped_probes', 'capped_minutes', "
+                       "'capped_events')")
             db.execute(f"DELETE FROM segments WHERE end IS NOT NULL "
                        f"OR run NOT IN ({marks})", active)
             db.execute("DELETE FROM routes WHERE id NOT IN (SELECT route FROM segments)")
@@ -1127,7 +1149,7 @@ class Recorder:
             keep = max(o["probe_days"], o["summary_days"], o["event_days"]) * 86400
             db.execute("DELETE FROM runs WHERE ended IS NOT NULL AND ended < ?", (now - keep,))
             db.execute("COMMIT")
-            self._cap(db, o["max_mb"] * 1024 * 1024)
+            self._say_capped(db, self._cap(db, o["max_mb"] * 1024 * 1024))
             db.execute("PRAGMA incremental_vacuum")
         except sqlite3.Error as exc:
             try:
@@ -1143,24 +1165,71 @@ class Recorder:
         size = db.execute("PRAGMA page_size").fetchone()[0]
         return (pages - free) * size
 
-    def _cap(self, db: sqlite3.Connection, limit: int) -> None:
-        """Over the size limit, give up the oldest detail first: probes, then
-        minutes, then events, a tenth of the oldest at a time."""
-        for table, col in (("probes", "t"), ("minutes", "minute"), ("events", "t")):
-            for _ in range(20):
-                if self.used_bytes(db) <= limit:
-                    return
-                n = db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
-                if n == 0:
-                    break
+    def _cap(self, db: sqlite3.Connection, limit: int) -> List[str]:
+        """Over the size limit, give up the oldest tenth of whichever kind of
+        data takes the most room, until under it: probes while they are the
+        bulk, then minute summaries as well. Probes first, always, deleted
+        every probe once the summaries alone came near the limit (25 targets
+        write about 40 MB of summaries a day), for the sake of a few percent.
+
+        Returns the tables it deleted from. Each is noted in ``meta``
+        (``capped_<table>``: when), for Settings to say that the size limit,
+        not the days set, decides how far back that kind goes."""
+        trimmed: List[str] = []
+        for _ in range(60):
+            if self.used_bytes(db) <= limit:
+                break
+            size = {}
+            for table, _col in _CAP_TABLES:
+                # Rows are appended in time order and deleted from the oldest:
+                # the rowid span counts them without reading them all.
+                lo, hi = db.execute(f"SELECT min(rowid), max(rowid) FROM {table}").fetchone()
+                size[table] = 0 if lo is None else (hi - lo + 1) * _ROW_BYTES[table]
+            for table, col in sorted(_CAP_TABLES, key=lambda tc: -size[tc[0]]):
+                if not size[table]:
+                    continue
+                n = size[table] // _ROW_BYTES[table]
                 cut = db.execute(f"SELECT {col} FROM {table} ORDER BY {col} LIMIT 1 OFFSET ?",
                                  (max(1, n // 10),)).fetchone()
+                if cut is None:          # fewer rows than the span says
+                    n = db.execute(f"SELECT count(*) FROM {table}").fetchone()[0]
+                    cut = db.execute(f"SELECT {col} FROM {table} ORDER BY {col} LIMIT 1 OFFSET ?",
+                                     (max(1, n // 10),)).fetchone()
                 if cut is None:
-                    break
+                    continue
                 db.execute("BEGIN")
-                db.execute(f"DELETE FROM {table} WHERE {col} < ?", (cut[0],))
+                deleted = db.execute(f"DELETE FROM {table} WHERE {col} < ?", (cut[0],)).rowcount
+                if deleted:
+                    db.execute("INSERT OR REPLACE INTO meta VALUES(?, ?)",
+                               (f"capped_{table}", repr(self._clock())))
                 db.execute("COMMIT")
                 db.execute("PRAGMA incremental_vacuum")
+                if deleted:
+                    if table not in trimmed:
+                        trimmed.append(table)
+                    break
+            else:
+                break                    # nothing left that can go
+        return trimmed
+
+    def _say_capped(self, db: sqlite3.Connection, trimmed: List[str]) -> None:
+        """Say, once a session for each kind, that the size limit is deleting
+        it sooner than the days set for it: Settings showed 7 days of probes
+        while the default 1 GB held 2.5 days of 25 targets' (2026-12 review,
+        B3)."""
+        days = {"probes": "probe_days", "minutes": "summary_days", "events": "event_days"}
+        what = {"probes": "probes", "minutes": "minute summaries", "events": "events"}
+        for table in trimmed:
+            if table in self._capped_told:
+                continue
+            self._capped_told.add(table)
+            col = "minute * 60.0" if table == "minutes" else "t"
+            oldest = db.execute(f"SELECT min({col}) FROM {table}").fetchone()[0]
+            back = f", and now go back {age_text(self._clock() - oldest)}" if oldest is not None else ""
+            self._report(f"The history is at its size limit ({self.options['max_mb']:,} MB): its oldest "
+                         f"{what[table]} are deleted before their {self.options[days[table]]:,} days"
+                         f"{back}. Raise the limit (Settings, Recording; max_mb in a headless "
+                         f"config) to keep more.", kind="info")
 
 
 # --- reading ----------------------------------------------------------------
@@ -1287,6 +1356,29 @@ class Reader:
             "WHERE n.run = s.run AND n.start > s.start) END AS next_start "
             "FROM segments s JOIN runs r ON r.id = s.run WHERE r.target = ? AND s.start <= ? "
             "AND coalesce(s.end, r.ended, 1e18) >= ? ORDER BY s.start", (target, until, since))
+
+    def extent(self) -> Dict[str, dict]:
+        """How far back each kind of data goes, and whether the size limit
+        is what decided it: per kind ("probes", "minutes", "events"),
+        ``oldest`` (epoch seconds, None for none) and ``capped`` (when the
+        size limit last deleted some, None for never). Indexed: instant on
+        any size of file."""
+        out = {table: {"oldest": None, "capped": None} for table, _col in _CAP_TABLES}
+        db = self._conn()
+        if db is None:
+            return out
+        for table, col in _CAP_TABLES:
+            oldest = db.execute(f"SELECT min({col}) FROM {table}").fetchone()[0]
+            if oldest is not None:
+                out[table]["oldest"] = oldest * 60.0 if table == "minutes" else float(oldest)
+        for key, value in db.execute("SELECT key, value FROM meta"):
+            table = key[len("capped_"):] if key.startswith("capped_") else ""
+            if table in out:
+                try:
+                    out[table]["capped"] = float(value)
+                except ValueError:
+                    pass             # not one this program wrote
+        return out
 
     def recorded_until(self, run: int, started: float, recent: float) -> float:
         """Where the record of a run that never ended stops (``recent``: how

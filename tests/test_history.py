@@ -186,6 +186,101 @@ def test_the_size_cap_gives_up_the_oldest_probes_first(tmp_path):
     assert events == 1, "events outlast probes"
 
 
+def _summaries_and_some_probes(tmp_path, days=40, probe_days=7):
+    """A file whose bulk is minute summaries (``days`` of them, 10 hops),
+    with ``probe_days`` of probes thinned to one a hop every 30 s."""
+    rec = Recorder(tmp_path).start()
+    rec.close()
+    db = sqlite3.connect(rec.path, isolation_level=None)
+    m_now = int(T0 // 60)
+    db.execute("BEGIN")
+    db.execute("INSERT INTO runs(id, target, mode, options, started, program) "
+               "VALUES(1, 't', 'icmp', '{}', ?, 'gui')", (T0 - days * 86400,))
+    db.executemany("INSERT INTO minutes VALUES(1, ?, ?, 1, 24, 24, 240.0, 9.0, 12.0, 5.0, 23)",
+                   ((m, ttl) for m in range(m_now - days * 1440, m_now) for ttl in range(1, 11)))
+    db.execute("COMMIT")
+    summaries = Recorder.used_bytes(db)
+    db.execute("BEGIN")
+    db.executemany("INSERT INTO probes VALUES(1, ?, 1, ?, 1, 10.0, 0)",
+                   ((T0 - probe_days * 86400 + s, ttl) for s in range(0, probe_days * 86400, 30)
+                    for ttl in range(1, 11)))
+    db.execute("COMMIT")
+    return db, summaries
+
+
+def test_the_size_cap_trims_what_takes_the_most_room(tmp_path):
+    """Probes went first whatever their share: with the summaries alone just
+    over the limit, 88% of the probes (a fifth of the file) were deleted and
+    the summaries trimmed anyway."""
+    db, summaries = _summaries_and_some_probes(tmp_path)
+    probes = db.execute("SELECT count(*) FROM probes").fetchone()[0]
+    cap = Recorder(tmp_path, clock=Clock())
+    try:
+        trimmed = cap._cap(db, int(summaries * 0.97))
+        assert Recorder.used_bytes(db) <= summaries * 0.97
+        assert db.execute("SELECT count(*), min(t) FROM probes").fetchone() == (probes, T0 - 7 * 86400)
+        assert trimmed == ["minutes"]
+        oldest = db.execute("SELECT min(minute) FROM minutes").fetchone()[0]
+        assert oldest > int(T0 // 60) - 40 * 1440, "the oldest summaries went instead"
+        assert Reader(tmp_path).extent()["minutes"]["capped"] == T0
+        assert Reader(tmp_path).extent()["probes"]["capped"] is None
+    finally:
+        db.close()
+
+
+def test_the_size_limit_says_once_what_it_deletes(tmp_path):
+    """Settings said 7 days of probes while the limit kept 2.5: nothing told."""
+    rec = Recorder(tmp_path, clock=Clock(), options={"probe_days": 7}).start()
+    run = rec.begin_run("t", "icmp", None, {})
+    rec.probe(run, T0 - 2.5 * 86400, 1, 1, ROUTER, 5.0, 0)
+    rec.end_run(run)
+    rec.close()
+    db = sqlite3.connect(rec.path, isolation_level=None)
+    later = Recorder(tmp_path, clock=Clock(), options={"probe_days": 7})
+    later._cap = lambda _db, _limit: ["probes"]
+    try:
+        later._maintain(db)
+        later._maintain(db)
+    finally:
+        db.close()
+    assert later.problem_seq == 1 and later.problem_kind == "info"
+    assert "size limit (1,024 MB)" in later.problem
+    assert "probes are deleted before their 7 days, and now go back 2.5 days" in later.problem
+
+
+def test_how_far_back_each_kind_goes(tmp_path):
+    clock = Clock()
+    rec = _rec(tmp_path, clock)
+    run = rec.begin_run("t", "icmp", None, {})
+    rec.probe(run, T0 + 5, 1, 1, ROUTER, 5.0, 0)
+    rec.event(run, T0 + 7, "info", "x")
+    clock.t = T0 + 120
+    rec.end_run(run)
+    rec.close()
+    ext = Reader(tmp_path).extent()
+    assert ext["probes"] == {"oldest": T0 + 5, "capped": None}
+    assert ext["minutes"]["oldest"] == T0 and ext["events"]["oldest"] == T0 + 7
+    assert Reader(tmp_path / "nothing-here").extent()["probes"] == {"oldest": None, "capped": None}
+
+
+def test_clear_history_forgets_what_the_size_limit_did(tmp_path):
+    db, summaries = _summaries_and_some_probes(tmp_path, days=3, probe_days=1)
+    Recorder(tmp_path, clock=Clock())._cap(db, int(summaries * 0.9))
+    db.close()
+    assert Reader(tmp_path).extent()["minutes"]["capped"] is not None
+    rec = _rec(tmp_path)
+    rec.clear()
+    rec.close()
+    assert all(v["capped"] is None for v in Reader(tmp_path).extent().values())
+
+
+@pytest.mark.parametrize("seconds, text", [(30, "1 minute"), (600, "10 minutes"), (3600, "1 hour"),
+                                           (40 * 3600, "40 hours"), (2.4 * 86400, "2.4 days"),
+                                           (25.4 * 86400, "25 days")])
+def test_ages_read_in_the_unit_that_suits(seconds, text):
+    assert history.age_text(seconds) == text
+
+
 # --- when things go wrong -----------------------------------------------------
 
 def test_a_damaged_file_is_set_aside_and_recording_carries_on(tmp_path):
