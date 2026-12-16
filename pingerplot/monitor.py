@@ -57,6 +57,12 @@ UNREACHED_BEFORE_GROW = 3  # consecutive dest-miss rounds before probing deeper
 # distance (which settles it), the route is only lengthened after this many
 # searches in a row found the old distance silent and a farther one answering.
 GROW_CONFIRM = 3
+# While the destination stays away, the searches thin out: after 3 missed
+# rounds, then 6, 12, 24, 48, and every 48 after that (two minutes at the
+# default interval). Searching on every round sent a down target's probes
+# 2.5 times over, for as long as it was down, and to all of them at once
+# when the trouble was at this end.
+SEARCH_GAP_MAX = 48
 MAX_HOPS_CEILING = 64      # hard cap on max_hops, and so on the probe pool width
 FINAL_HOP_TTL = 255        # TTL used to ping the destination directly
 # An alert clears once its measure has been back on the good side for this
@@ -291,8 +297,10 @@ class Monitor:
         self._event_seq = 0
         self._active_alerts: Dict[Tuple[int, str], str] = {}
         self._alert_clean: Dict[Tuple[int, str], int] = {}   # clean rounds in a row, while raised
-        self._unreached = 0
+        self._unreached = 0     # rounds in a row the destination has missed
         self._grow_votes = 0    # searches in a row that found the destination farther out
+        self._search_at = UNREACHED_BEFORE_GROW   # the missed-round count the next search waits for
+        self._router_seen = False   # a router answered at the destination's TTL, and was acted on
 
         self._lock = threading.RLock()
         self._thread: Optional[threading.Thread] = None
@@ -427,8 +435,7 @@ class Monitor:
             self._active_alerts.clear()
             self._alert_clean.clear()
             self._event_seq = 0
-            self._unreached = 0
-            self._grow_votes = 0
+            self._found()
             self.route_len = 0
             self.reached_target = False
             self.target_ip = None
@@ -1035,8 +1042,7 @@ class Monitor:
             self._routes = RouteTracker()
             self._recorded_route = None
             self.reached_target = False
-            self._unreached = 0
-            self._grow_votes = 0
+            self._found()
             self.route_len = 0
         self._retire_alerts(keep_ttl=None, reason=f"{self.target_input} moved to {new}")
         if self.final_hop_only:
@@ -1242,8 +1248,7 @@ class Monitor:
                 self._log_event("route" if change.kind == "reroute" else "info", change.text)
 
         if min_reached is not None:
-            self._unreached = 0
-            self._grow_votes = 0
+            self._found()
             if min_reached < route_len:
                 return self._shrink_route(route_len, min_reached, gen)
             return route_len
@@ -1253,12 +1258,29 @@ class Monitor:
         # with it.
         if self.reached_target:
             self._unreached += 1
-            if self._unreached >= UNREACHED_BEFORE_GROW:
-                grown = self._grow_route(route_len, gen, self._a_router(results.get(route_len)))
+            behind_a_router = self._a_router(results.get(route_len))
+            # A router newly answering where the destination did is worth a
+            # search now, whatever the back-off says: once.
+            news = behind_a_router and not self._router_seen and self._unreached >= UNREACHED_BEFORE_GROW
+            if self._unreached >= self._search_at or news:
+                self._router_seen = self._router_seen or behind_a_router
+                grown = self._grow_route(route_len, gen, behind_a_router)
                 if grown:
-                    self._unreached = 0
+                    self._found()
                     return grown
+                if self._grow_votes:
+                    self._search_at = self._unreached + 1     # it answered from farther out: ask again
+                else:
+                    self._search_at = self._unreached + min(self._unreached, SEARCH_GAP_MAX)
         return route_len
+
+    def _found(self) -> None:
+        """The destination answered (or the run starts over): nothing is being
+        searched for."""
+        self._unreached = 0
+        self._grow_votes = 0
+        self._search_at = UNREACHED_BEFORE_GROW
+        self._router_seen = False
 
     def _shrink_route(self, old_len: int, new_len: int, gen: int) -> int:
         with self._lock:

@@ -160,3 +160,29 @@ def test_a_destination_many_hops_farther_is_found_in_one_search():
     path.distance = 20                      # used to take a second wave
     sim.rounds(3)
     assert sim.route_len == 20
+
+
+def test_a_down_destination_is_searched_for_less_and_less():
+    # Every round of an outage used to probe every TTL past the destination
+    # as well: 2.5 times the probes, for as long as it lasted.
+    path = SimPath(5)
+    sim = Sim(path).rounds(10)
+    path.down = True
+    path.sent.clear()
+    sim.rounds(600)                         # 25 minutes at the default interval
+    in_rounds = 600 * 5
+    searching = sum(path.sent.values()) - in_rounds
+    # Searches after 3, 6, 12, 24 and 48 missed rounds, then every 48: 16 of
+    # them, each TTL 5 to 30.
+    assert searching == 16 * 26, searching
+    assert searching < 0.15 * in_rounds
+
+
+def test_a_destination_that_comes_back_farther_away_is_found_within_the_gap():
+    path = SimPath(5)
+    sim = Sim(path).rounds(10)
+    path.down = True
+    sim.rounds(200)
+    path.down, path.distance = False, 8     # back, behind three more routers
+    sim.rounds(3)                           # a router answers at TTL 5: search now
+    assert sim.route_len == 8, sim.events()[-3:]
