@@ -100,6 +100,7 @@ class Sim:
         else:
             self.route_len = m._trace(1)
         self.lengths: List[int] = []    # route_len after each round
+        self.clock = 0.0                # the time _remind is told; a round is an interval
 
     def rounds(self, n: int = 1) -> "Sim":
         """What the worker's loop does each round, minus the sleep."""
@@ -108,6 +109,8 @@ class Sim:
             self.route_len = m._probe_round(self.route_len, 1)
             m._record_route(self.route_len, 1)
             m._evaluate_alerts(self.route_len)
+            m._remind(self.clock)
+            self.clock += m.interval
             self.lengths.append(self.route_len)
         return self
 

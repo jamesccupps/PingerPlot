@@ -8,6 +8,10 @@ designed to sit behind Windows Task Scheduler.
     python -m pingerplot.headless --init monitor.json   # write a starter config
     python -m pingerplot.headless monitor.json          # run it (Ctrl-C to stop)
 
+A config's ``webhook_format`` is what the webhook is sent as: "json" (the
+generic payload), "ntfy", "slack", "teams" or "discord". ``webhook_remind_min``
+sends it the alerts again every so many minutes while any lasts (0: never).
+
 Pure standard library (json + argparse + signal), like the rest of the app.
 """
 from __future__ import annotations
@@ -46,6 +50,8 @@ SAMPLE_CONFIG = {
         "alert_window": 20,
         "alert_mos": 0,
         "webhook_url": "",
+        "webhook_format": "json",
+        "webhook_remind_min": 0,
     },
     "targets": [
         {"target": "8.8.8.8", "log_path": "logs/google-dns.csv"},
@@ -111,6 +117,10 @@ def _target_options(defaults: dict, target_cfg: dict) -> Tuple[str, dict]:
         alert_mos=float(opts.get("alert_mos", 0)),
         alert_sound=False,
         webhook_url=str(opts.get("webhook_url", "")),
+        # Checked by Monitor.start, which refuses a format it doesn't know:
+        # the target is skipped with the reason, not sent the wrong shape.
+        webhook_format=str(opts.get("webhook_format", "json")),
+        webhook_remind_min=int(opts.get("webhook_remind_min", 0)),
     )
     return target, kwargs
 

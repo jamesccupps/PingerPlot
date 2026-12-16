@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import math
 import os
+import threading
 import tkinter as tk
 import webbrowser
 from tkinter import filedialog, messagebox, ttk
@@ -46,6 +47,8 @@ FIELDS = (
     ("alert_sound", "bool", True, "alert_sound"),
     ("log_path", "str", "", "log_path"),
     ("webhook_url", "str", "", "webhook_url"),
+    ("webhook_format", "str", "json", "webhook_format"),
+    ("webhook_remind_min", "str", "0", "webhook_remind_min"),
 )
 NUMBERS = {  # what each number field must parse as, and its name in an error
     "interval": (float, "Probe every"), "timeout_ms": (int, "Reply timeout"),
@@ -54,6 +57,7 @@ NUMBERS = {  # what each number field must parse as, and its name in an error
     "dscp": (int, "DSCP"), "alert_loss_pct": (float, "Packet loss"),
     "alert_latency_ms": (float, "Latency"), "alert_window": (int, "Over the last"),
     "alert_mos": (float, "MOS"),
+    "webhook_remind_min": (int, "Remind me every"),
 }
 
 
@@ -87,6 +91,11 @@ class OptionVars:
                     raise ValueError(f"{label} must be a number (it says {v!r}).") from None
             elif key == "packet_type":
                 v = str(v).lower()
+            elif key == "webhook_format":
+                # What the read-only box shows for a value a hand-edited
+                # settings.json gave it, rather than a target that won't start.
+                v = str(v).strip().lower()
+                v = v if v in monitor.WEBHOOK_FORMATS else "json"
             elif kind == "str":
                 v = str(v).strip()
             out[key] = v
@@ -248,8 +257,59 @@ def build_option_form(parent, look, ov: OptionVars, browse_log: Callable[[], Non
     ov["log_path"].trace_add("write", show_where)
     show_where()
     setting_row(card, look, "Webhook",
-                "An http(s) address that gets a JSON POST when an alert starts or ends. Delivery "
+                "An http(s) address that gets a POST when an alert starts or ends. Delivery "
                 "failures show in the target's Events.", _entry(ov["webhook_url"], 30))
+
+    def send_test() -> None:
+        url = str(ov["webhook_url"].get()).strip()
+        if not url:
+            test_note.configure(text="Type the webhook's address first.")
+            return
+        fmt = str(ov["webhook_format"].get())
+        test_note.configure(text="Sending a test message…")
+        said: list = []
+        # Off the Tk thread, which only reads the answer: the POST can take
+        # its whole 8 s timeout. Nothing from Tk goes with it.
+        threading.Thread(target=lambda: said.append(monitor.send_test_webhook(url, fmt, target or "")),
+                         name="webhook-test", daemon=True).start()
+
+        def show() -> None:
+            if not test_note.winfo_exists():
+                return
+            if not said:
+                test_note.after(100, show)
+                return
+            test_note.configure(text=said[0])
+        test_note.after(100, show)
+
+    def format_control(row):
+        box = ttk.Frame(row, style="Card.TFrame")
+        names = monitor.WEBHOOK_FORMATS
+        keys = {name: key for key, name in names.items()}
+        shown = tk.StringVar(master=row, value=names.get(ov["webhook_format"].get(), names["json"]))
+        combo = ttk.Combobox(box, textvariable=shown, values=list(names.values()),
+                             state="readonly", width=16, style="Card.TCombobox")
+        combo.pack(side="left")
+        combo.bind("<<ComboboxSelected>>", lambda _e: ov["webhook_format"].set(keys[shown.get()]))
+
+        def follow(*_a) -> None:
+            if combo.winfo_exists():
+                shown.set(names.get(ov["webhook_format"].get(), names["json"]))
+        ov["webhook_format"].trace_add("write", follow)
+        ttk.Button(box, text="Send test", style="Card.TButton", command=send_test).pack(
+            side="left", padx=(look.S(6), 0))
+        return box
+    row = setting_row(card, look, "Format",
+                      "Generic JSON is for your own scripts. ntfy, Slack, Microsoft Teams and Discord "
+                      "get a message to read. Send test posts a test message, marked as one, in this "
+                      "format.", format_control)
+    # Whether the test got there, by host: Slack, Teams and ntfy keep the
+    # secret in the rest of the address.
+    test_note = ttk.Label(row, style="Card.Muted.TLabel", wraplength=look.S(640), justify="left")
+    test_note.grid(row=2, column=0, columnspan=2, sticky="w", pady=(look.S(4), 0))
+    setting_row(card, look, "Remind me while an alert lasts (minutes)",
+                "Sends the webhook the alerts again this often until they clear. 0 turns it off.",
+                _spin(look, ov["webhook_remind_min"], 0, monitor.WEBHOOK_REMIND_MAX_MIN, 5))
 
 
 def browse_log_into(var: tk.Variable, parent=None) -> None:

@@ -24,6 +24,7 @@ Threading model:
 """
 from __future__ import annotations
 
+import base64
 import ipaddress
 import json
 import logging
@@ -113,6 +114,12 @@ DNS_FOLLOW_AFTER_S = 3600.0
 # figures, for the same reason (see headless.supervise).
 RETRY_DELAY_S = 30.0
 RETRY_DELAY_MAX_S = 300.0
+# What a webhook is sent as: the key a setting stores, and its name on the
+# Settings page. "json" is the payload webhooks have always had.
+WEBHOOK_FORMATS = {"json": "Generic JSON", "ntfy": "ntfy", "slack": "Slack",
+                   "teams": "Microsoft Teams", "discord": "Discord"}
+WEBHOOK_REMIND_MAX_MIN = 1440      # "remind me every N minutes": at most once a day
+DISCORD_MAX = 2000                 # characters Discord takes in a message's content
 
 
 # start() keyword -> the attribute it lands in. One table, so saving a target's
@@ -126,7 +133,8 @@ _START_OPTIONS = {
     "alert_enabled": "alert_enabled", "alert_loss_pct": "alert_loss_pct",
     "alert_latency_ms": "alert_latency_ms", "alert_window": "alert_window",
     "alert_sound": "alert_sound", "alert_mos": "alert_mos",
-    "webhook_url": "webhook_url",
+    "webhook_url": "webhook_url", "webhook_format": "webhook_format",
+    "webhook_remind_min": "webhook_remind_min",
 }
 START_OPTION_KEYS = frozenset(_START_OPTIONS)
 
@@ -260,6 +268,13 @@ def _send_webhook(url: str, payload: dict) -> Optional[str]:
     URL is reported instead of discovered when the alert you needed never
     arrives. Lets the monitor *tell* you when the destination degrades instead
     of only beeping."""
+    return _post(url, lambda: json.dumps(payload).encode("utf-8"),
+                 {"Content-Type": "application/json"})
+
+
+def _post(url: str, body: Callable[[], bytes], headers: Dict[str, str]) -> Optional[str]:
+    """The POST under every webhook format; see _send_webhook. ``body`` is
+    built inside the handler, so nothing about it can raise either."""
     if not url.lower().startswith(("http://", "https://")):
         return "not an http(s) URL"
     if any(c.isspace() or ord(c) < 0x20 or c == "" for c in url):
@@ -267,16 +282,98 @@ def _send_webhook(url: str, payload: dict) -> Optional[str]:
         # path, and for Slack, Teams and ntfy the path is the secret.
         return "the URL contains a space or a control character"
     try:
-        data = json.dumps(payload).encode("utf-8")
-        req = urllib.request.Request(
-            url, data=data, method="POST",
-            headers={"Content-Type": "application/json", "User-Agent": "PingerPlot"},
-        )
+        req = urllib.request.Request(url, data=body(), method="POST",
+                                     headers={**headers, "User-Agent": "PingerPlot"})
         with urllib.request.urlopen(req, timeout=8) as resp:
             status = getattr(resp, "status", 200)
             return None if 200 <= status < 400 else f"HTTP {status}"
     except Exception as exc:   # any failure is reported, never raised
         return _scrub_url(str(exc) or type(exc).__name__, url)
+
+
+def send_webhook(url: str, payload: dict, fmt: str = "json") -> Optional[str]:
+    """``payload`` (the generic one, see Monitor._fire_webhook) to ``url`` as
+    ``fmt``; see _send_webhook for what comes back."""
+    if fmt not in WEBHOOK_FORMATS or fmt == "json":
+        return _send_webhook(url, payload)
+    data, headers = webhook_message(fmt, payload)
+    return _post(url, lambda: data, headers)
+
+
+_TITLES = {"alert": "PingerPlot alert", "clear": "PingerPlot all clear",
+           "reminder": "PingerPlot still alerting", "test": "PingerPlot test message"}
+# ntfy's priority (1-5 by name) and tags (emoji short codes) per event.
+_NTFY = {"alert": ("high", "warning"), "reminder": ("high", "warning"),
+         "clear": ("default", "white_check_mark"), "test": ("default", "test_tube")}
+
+
+def webhook_message(fmt: str, payload: dict) -> Tuple[bytes, Dict[str, str]]:
+    """The body and headers that carry ``payload`` to a service that shows
+    messages to people, rather than one that reads JSON fields: a raw JSON
+    body is what ntfy displayed as the message. Not for "json"."""
+    event = str(payload.get("event", ""))
+    target = str(payload.get("target") or "")
+    title = _TITLES.get(event, "PingerPlot")
+    if target and event != "test":
+        title += f": {target}"
+    text = str(payload.get("text", ""))
+    if fmt == "ntfy":
+        priority, tags = _NTFY.get(event, ("default", ""))
+        headers = {"Content-Type": "text/plain; charset=utf-8", "Title": _header_text(title),
+                   "Priority": priority}
+        if tags:
+            headers["Tags"] = tags
+        return text.encode("utf-8"), headers
+    if fmt == "slack":
+        # Slack reads <...> as links and mentions (<!channel>), and a
+        # router's name is whatever its owner put in DNS.
+        def esc(t: str) -> str:
+            return t.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        body: dict = {"text": f"*{esc(title)}*\n{esc(text)}"}
+    elif fmt == "teams":
+        # An Adaptive Card message, not {"text": ...}: the Workflows
+        # webhooks that replace Teams' Office 365 connectors post the cards
+        # in "attachments", and a {"text": ...} body has none. The
+        # connectors took this form too. Not tried against a real Teams.
+        card = {"$schema": "http://adaptivecards.io/schemas/adaptive-card.json",
+                "type": "AdaptiveCard", "version": "1.2",
+                "body": [{"type": "TextBlock", "text": title, "weight": "Bolder", "wrap": True},
+                         {"type": "TextBlock", "text": text, "wrap": True}]}
+        body = {"type": "message", "attachments": [
+            {"contentType": "application/vnd.microsoft.card.adaptive", "contentUrl": None,
+             "content": card}]}
+    elif fmt == "discord":
+        # No mentions at all: a router named "@everyone" would ping a server.
+        body = {"content": f"**{title}**\n{text}"[:DISCORD_MAX], "allowed_mentions": {"parse": []}}
+    else:
+        raise ValueError(f"no message format {fmt!r}")
+    return json.dumps(body).encode("utf-8"), {"Content-Type": "application/json"}
+
+
+def _header_text(text: str) -> str:
+    """``text`` for an HTTP header: one line, and anything outside ASCII as
+    an RFC 2047 encoded word, which ntfy decodes. http.client encodes header
+    values as Latin-1, so a target named in Chinese would fail every send."""
+    text = "".join(" " if not c.isprintable() else c for c in text)
+    if text.isascii():
+        return text
+    return "=?UTF-8?B?" + base64.b64encode(text.encode("utf-8")).decode("ascii") + "?="
+
+
+def send_test_webhook(url: str, fmt: str, target: str = "") -> str:
+    """Send a test message, for the Settings page's Send test button, and
+    say how it went: the host it went to and never the rest of the URL,
+    which for Slack, Teams and ntfy holds the secret."""
+    payload = {
+        "app": "PingerPlot", "event": "test", "target": target, "target_ip": None,
+        "text": "This is a test message from PingerPlot"
+                + (f" for {target}" if target else "")
+                + ". If you can read it, alerts will reach you here.",
+        "time": time.time(),
+    }
+    error = send_webhook(url, payload, fmt)
+    where = _webhook_host(url)
+    return f"Delivered to {where}." if error is None else f"Not delivered to {where}: {error}"
 
 
 def _scrub_url(text: str, url: str) -> str:
@@ -366,6 +463,10 @@ class Monitor:
         self.alert_sound = True
         self.alert_mos = 0.0        # 0 disables; MOS alerts BELOW this score
         self.webhook_url = ""
+        self.webhook_format = "json"    # a WEBHOOK_FORMATS key
+        self.webhook_remind_min = 0     # 0: no reminders
+        self._alerting_since: Optional[float] = None   # monotonic; while any alert is active
+        self._remind_at: Optional[float] = None
 
         # live state
         self.status = "Idle"
@@ -451,6 +552,8 @@ class Monitor:
         alert_sound: bool = True,
         alert_mos: float = 0.0,
         webhook_url: str = "",
+        webhook_format: str = "json",
+        webhook_remind_min: int = 0,
     ) -> None:
         self.stop()
         # Every numeric option, before any is used: int(inf) raises
@@ -510,6 +613,12 @@ class Monitor:
         # MOS runs 1.0-5.0; anything above 5 would alert permanently.
         self.alert_mos = max(0.0, min(float(alert_mos), 5.0))
         self.webhook_url = text_option(webhook_url, "webhook_url")
+        fmt = text_option(webhook_format, "webhook_format").lower() or "json"
+        if fmt not in WEBHOOK_FORMATS:
+            raise ValueError(f"webhook_format must be one of {', '.join(WEBHOOK_FORMATS)}, not {fmt!r}")
+        self.webhook_format = fmt
+        self.webhook_remind_min = max(0, min(int(webhook_remind_min), WEBHOOK_REMIND_MAX_MIN))
+        self._alerting_since = self._remind_at = None
         self._rotate_retry_at = 0.0
         self._rotate_failing = False
         with self._lock:
@@ -914,13 +1023,13 @@ class Monitor:
 
     def _fire_webhook(self, kind: str, text: str, where: Optional[list] = None) -> None:
         """Notify a configured webhook (off the worker thread) when a
-        destination alert raises or clears."""
+        destination alert raises or clears, or is still raised (_remind)."""
         url = self.webhook_url
         if not url:
             return
         payload = {
             "app": "PingerPlot",
-            "event": kind,            # "alert" | "clear"
+            "event": kind,            # "alert" | "clear" | "reminder"
             "target": self.target_input,
             "target_ip": self.target_ip,
             "text": text,
@@ -930,11 +1039,11 @@ class Monitor:
             payload["where"] = [{"place": r.place, "hops": list(r.ttls),
                                  "delay_added_ms": round(r.delay_added, 1),
                                  "loss_starts_pct": round(r.loss_starts, 1)} for r in where[:8]]
-        threading.Thread(target=self._deliver_webhook, args=(url, payload),
+        threading.Thread(target=self._deliver_webhook, args=(url, payload, self.webhook_format),
                          name="webhook", daemon=True).start()
 
-    def _deliver_webhook(self, url: str, payload: dict) -> None:
-        error = _send_webhook(url, payload)
+    def _deliver_webhook(self, url: str, payload: dict, fmt: str = "json") -> None:
+        error = send_webhook(url, payload, fmt)
         if error:
             # "warn", not "alert": it must not beep, and it must not fire the
             # webhook that just failed.
@@ -989,6 +1098,7 @@ class Monitor:
                     break       # stopped or superseded mid-round: judge nothing
                 self._record_route(route_len, gen)
                 self._evaluate_alerts(route_len)
+                self._remind()
                 self._check_recorder()
                 self._set_status(self._monitor_status(route_len), gen)
                 self._notify()
@@ -1808,6 +1918,31 @@ class Monitor:
             f"Hop {ttl} ({name}): MOS {r_mos:.1f} ({mos_label(r_mos)}) "
             f"over last {self.alert_window} probes" if r_mos is not None else "",
         )
+
+    def _remind(self, now: Optional[float] = None) -> None:
+        """Send the webhook the active alerts again every webhook_remind_min
+        minutes while any lasts: one message at the start of an outage that
+        lasts all night is easy to sleep through. The webhook only: not an
+        event, a sound or a notification each time. Not while this
+        computer's network is down, when it couldn't be delivered."""
+        if not (self.webhook_url and self.webhook_remind_min) or self._offline_since is not None:
+            return
+        now = time.monotonic() if now is None else now
+        with self._lock:
+            alerts = list(self._active_alerts.values())
+        if not alerts:
+            self._alerting_since = self._remind_at = None
+            return
+        every = self.webhook_remind_min * 60.0
+        if self._remind_at is None:
+            self._alerting_since, self._remind_at = now, now + every
+            return
+        if now < self._remind_at:
+            return
+        self._remind_at = now + every
+        lasted = (now - (self._alerting_since or now)) / 60.0
+        took = f"{lasted:.0f} min" if lasted < 120 else f"{lasted / 60:.1f} h"
+        self._fire_webhook("reminder", f"Still alerting after {took}: " + "; ".join(alerts))
 
     def _set_alert(self, key: Tuple[int, str], active: bool, text: str) -> None:
         fire = False
