@@ -16,8 +16,9 @@ from __future__ import annotations
 
 import json
 import math
+import threading
 from dataclasses import dataclass, field
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from .history import Reader
 
@@ -89,53 +90,203 @@ def _point(t, sent, recv, rtt_sum, rtt_min, rtt_max, jit_sum, jit_n) -> Point:
                  jit_sum / jit_n if jit_n else None)
 
 
+@dataclass
+class End:
+    """The far end of the path over a range, as History shows it: the
+    destination where the target's own address answered, otherwise the last
+    hop that answers (a host that ignores pings, or was down all along: its
+    numbers are a router's, never the destination's)."""
+    destination: bool
+    point: Optional[Point] = None    # the whole range in one
+    ttls: Tuple[int, ...] = ()       # the hop it was at; the nearest and farthest, if it moved
+    silent: bool = False             # probes were recorded and nothing answered at all
+
+
+class _Facts:
+    """What a run's whole record says about its path: the hops at which the
+    target's own address answered (None: the run has no address recorded,
+    so its last hop is taken for the destination, as History always did),
+    and the deepest hop at which anything answered."""
+    __slots__ = ("dest", "deepest", "through")
+
+    def __init__(self, known: bool) -> None:
+        self.dest: Optional[set] = set() if known else None
+        self.deepest = 0
+        self.through: Optional[int] = None    # the last minute read
+
+
+# By file, run and start (a run id is reused once its row is deleted). A
+# finished run's facts never change and a running one's only grow, so each
+# load reads only the minutes since the last: read whole, a month-long run
+# costs a third of a second every time the page refreshes.
+_FACTS: Dict[tuple, _Facts] = {}
+_FACTS_LOCK = threading.Lock()
+_FACTS_MAX = 5000
+
+
+def _run_facts(reader: Reader, target: str, lo: int, hi: int) -> Dict[int, _Facts]:
+    """The facts of each of the target's runs with minutes ``lo``..``hi``.
+
+    From the whole run, not the range: a destination that was down for all
+    of the range is still the destination, and a router that went quiet is
+    still the last hop."""
+    db = reader._conn()
+    runs = db.execute(
+        "SELECT r.id, r.started, r.target_ip IS NOT NULL, a.id FROM runs r "
+        "LEFT JOIN addrs a ON a.addr = r.target_ip "
+        "WHERE r.target = ? AND r.started < ? AND coalesce(r.ended, 1e18) >= ?",
+        (target, (hi + 1) * 60.0, lo * 60.0)).fetchall()
+    out: Dict[int, _Facts] = {}
+    with _FACTS_LOCK:
+        if len(_FACTS) > _FACTS_MAX:
+            _FACTS.clear()
+        for run, started, known, addr in runs:
+            key = (str(reader.path), run, started)
+            facts = _FACTS.get(key)
+            if facts is None or (facts.dest is None and known):
+                # (Read before its address was: a run that had only just begun.)
+                facts = _FACTS[key] = _Facts(bool(known))
+            # An address that never answered has no addrs row: -1 matches nothing.
+            target_addr = -1 if addr is None else addr
+            # The last minute read is read again: it may have had rows added since.
+            for ttl, dest, answered, last in db.execute(
+                    "SELECT ttl, max(addr = ?), max(recv > 0 OR addr = ?), max(minute) FROM minutes "
+                    "WHERE run = ? AND minute >= ? GROUP BY ttl",
+                    (target_addr, target_addr, run, facts.through if facts.through is not None else -1)):
+                if dest and facts.dest is not None:
+                    facts.dest.add(ttl)
+                if answered:
+                    facts.deepest = max(facts.deepest, ttl)
+                facts.through = last if facts.through is None else max(facts.through, last)
+            out[run] = facts
+    return out
+
+
+def _facts_cte(facts: Dict[int, _Facts]) -> Tuple[str, list]:
+    """The facts as two tables a query can join: f(run, deepest, anyend) and
+    d(run, ttl), the hops at which each run's destination answered."""
+    f_rows = [(run, x.deepest, int(x.dest is None)) for run, x in facts.items()]
+    d_rows = [(run, ttl) for run, x in facts.items() for ttl in sorted(x.dest or ())]
+    sql = "WITH f(run, deepest, anyend) AS (VALUES " + ",".join(["(?,?,?)"] * len(f_rows)) + ")"
+    args = [v for row in f_rows for v in row]
+    if d_rows:
+        sql += ", d(run, ttl) AS (VALUES " + ",".join(["(?,?)"] * len(d_rows)) + ")"
+        args += [v for row in d_rows for v in row]
+    else:
+        sql += ", d(run, ttl) AS (SELECT 0, 0 WHERE 0)"
+    return sql, args
+
+
 def bucket_minutes(since: float, until: float, buckets: int = 600) -> int:
     """How many minutes each point of series() stands for."""
     lo, hi = int(since // 60), int(until // 60)
     return max(1, math.ceil((hi - lo + 1) / max(1, buckets)))
 
 
+def _end_series(reader: Reader, target: str, since: float, until: float,
+                buckets: int) -> Tuple[bool, List[Point], Tuple[int, ...], bool]:
+    """The far end of the path, minute by minute: in each run's minute, the
+    deepest hop probed, short of the hops past where anything ever answered
+    (the first trace's one probe at each TTL out to the limit). That hop is
+    the destination when the target's own address answered there.
+
+    Returns (destination, points, (first hop, last hop), anything recorded).
+    The destination's minutes when it has any in the range: the last hop's
+    are a router's, and mixed in they would pass for the destination's."""
+    db = reader._conn()
+    if db is None:
+        return False, [], (), False
+    lo, hi = int(since // 60), int(until // 60)
+    facts = _run_facts(reader, target, lo, hi)
+    if not facts:
+        return False, [], (), False
+    width = bucket_minutes(since, until, buckets)
+    cte, args = _facts_cte(facts)
+    sql = (f"{cte}, e AS (SELECT m.run, m.minute, max(m.ttl) AS ttl FROM f "
+           f"JOIN minutes m ON m.run = f.run AND m.minute BETWEEN ? AND ? "
+           f"WHERE m.ttl <= f.deepest GROUP BY m.run, m.minute), "
+           f"k AS (SELECT e.run, e.minute, e.ttl, (f.anyend OR EXISTS(SELECT 1 FROM d "
+           f"WHERE d.run = e.run AND d.ttl = e.ttl)) AS dest FROM e JOIN f ON f.run = e.run) "
+           f"SELECT k.dest, (m.minute - ?) / ? AS b, sum(m.sent), sum(m.recv), sum(m.rtt_sum), "
+           f"min(m.rtt_min), max(m.rtt_max), sum(m.jit_sum), sum(m.jit_n), min(k.ttl), max(k.ttl) "
+           f"FROM k JOIN minutes m ON m.run = k.run AND m.minute = k.minute AND m.ttl = k.ttl "
+           f"GROUP BY k.dest, b ORDER BY k.dest, b")
+    rows = db.execute(sql, args + [lo, hi, lo, width]).fetchall()
+    if not rows:
+        marks = ",".join("?" * len(facts))
+        recorded = db.execute(f"SELECT 1 FROM minutes WHERE run IN ({marks}) AND minute BETWEEN ? AND ? "
+                              f"LIMIT 1", [*facts, lo, hi]).fetchone() is not None
+        return False, [], (), recorded
+    dest = any(row[0] for row in rows)
+    rows = [row for row in rows if bool(row[0]) == dest]
+    points = [_point((lo + b * width) * 60.0, *rest[:7]) for _d, b, *rest in rows]
+    first, last = min(row[-2] for row in rows), max(row[-1] for row in rows)
+    return dest, points, (first,) if first == last else (first, last), True
+
+
+def path_end(reader: Reader, target: str, since: float, until: float) -> End:
+    """What the far end of the path did over the whole range, and what it
+    was: the destination, or the last hop that answers."""
+    dest, points, ttls, recorded = _end_series(reader, target, since, until, 1)
+    if not points:
+        return End(False, silent=recorded)
+    return End(dest, points[0], ttls)
+
+
 def series(reader: Reader, target: str, since: float, until: float,
            buckets: int = 600, ttl: Optional[int] = None) -> List[Point]:
     """One hop's latency and loss over the range, in at most ``buckets``
-    points. ``ttl`` None means the destination, whichever hop it was at the
-    time (the last hop probed in each minute, so a route that got longer or
-    shorter is followed)."""
+    points. ``ttl`` None means the far end of the path, whichever hop it was
+    at the time, so a route that got longer or shorter is followed: the
+    destination, or where it never answered the last hop that does (see
+    path_end, which says which)."""
+    db = reader._conn()
+    if db is None:
+        return []
+    if ttl is None:
+        return _end_series(reader, target, since, until, buckets)[1]
+    lo, hi = int(since // 60), int(until // 60)
+    width = bucket_minutes(since, until, buckets)
+    sql = ("SELECT (m.minute - ?) / ? AS b, sum(m.sent), sum(m.recv), sum(m.rtt_sum), "
+           "min(m.rtt_min), max(m.rtt_max), sum(m.jit_sum), sum(m.jit_n) "
+           "FROM minutes m JOIN runs r ON r.id = m.run "
+           "WHERE r.target = ? AND m.minute BETWEEN ? AND ? AND m.ttl = ? GROUP BY b ORDER BY b")
+    return [_point((lo + b * width) * 60.0, *rest)
+            for b, *rest in db.execute(sql, (lo, width, target, lo, hi, ttl))]
+
+
+def hops(reader: Reader, target: str, since: float, until: float,
+         trim: bool = False) -> List[HopRow]:
+    """Every hop position in the range, with each router that answered there
+    and how it did. A hop whose router changed (a reroute, load balancing)
+    lists them all: the question "which router?" is answered here.
+
+    ``trim``: without the hops past the deepest one at which anything ever
+    answered in each run. The first trace sends one probe to every TTL out
+    to the limit, and to a destination that never answers those are 18 to
+    26 rows of one lost probe each, there only because nothing replied."""
     db = reader._conn()
     if db is None:
         return []
     lo, hi = int(since // 60), int(until // 60)
-    width = bucket_minutes(since, until, buckets)
-    if ttl is None:
-        hop_filter = ("JOIN (SELECT m2.run, m2.minute, max(m2.ttl) AS ttl FROM minutes m2 "
-                      "JOIN runs r2 ON r2.id = m2.run WHERE r2.target = ? AND m2.minute BETWEEN ? AND ? "
-                      "GROUP BY m2.run, m2.minute) d ON d.run = m.run AND d.minute = m.minute "
-                      "AND d.ttl = m.ttl")
-        args = [target, lo, hi]
+    if trim:
+        facts = _run_facts(reader, target, lo, hi)
+        if not facts:
+            return []
+        cte, args = _facts_cte(facts)
+        rows = db.execute(
+            f"{cte} SELECT m.ttl, a.addr, sum(m.sent), sum(m.recv), sum(m.rtt_sum), min(m.rtt_min), "
+            f"max(m.rtt_max), sum(m.jit_sum), sum(m.jit_n), max(a.name) FROM f "
+            f"JOIN minutes m ON m.run = f.run AND m.minute BETWEEN ? AND ? "
+            f"JOIN addrs a ON a.id = m.addr WHERE m.ttl <= f.deepest "
+            f"GROUP BY m.ttl, a.addr ORDER BY m.ttl", args + [lo, hi]).fetchall()
     else:
-        hop_filter, args = "", []
-    sql = (f"SELECT (m.minute - ?) / ? AS b, sum(m.sent), sum(m.recv), sum(m.rtt_sum), "
-           f"min(m.rtt_min), max(m.rtt_max), sum(m.jit_sum), sum(m.jit_n) "
-           f"FROM minutes m JOIN runs r ON r.id = m.run {hop_filter} "
-           f"WHERE r.target = ? AND m.minute BETWEEN ? AND ?"
-           f"{' AND m.ttl = ?' if ttl is not None else ''} GROUP BY b ORDER BY b")
-    params = [lo, width, *args, target, lo, hi] + ([ttl] if ttl is not None else [])
-    return [_point((lo + b * width) * 60.0, *rest) for b, *rest in db.execute(sql, params)]
-
-
-def hops(reader: Reader, target: str, since: float, until: float) -> List[HopRow]:
-    """Every hop position in the range, with each router that answered there
-    and how it did. A hop whose router changed (a reroute, load balancing)
-    lists them all: the question "which router?" is answered here."""
-    db = reader._conn()
-    if db is None:
-        return []
-    rows = db.execute(
-        "SELECT m.ttl, a.addr, sum(m.sent), sum(m.recv), sum(m.rtt_sum), min(m.rtt_min), "
-        "max(m.rtt_max), sum(m.jit_sum), sum(m.jit_n), max(a.name) FROM minutes m "
-        "JOIN runs r ON r.id = m.run JOIN addrs a ON a.id = m.addr "
-        "WHERE r.target = ? AND m.minute BETWEEN ? AND ? GROUP BY m.ttl, a.addr ORDER BY m.ttl",
-        (target, int(since // 60), int(until // 60))).fetchall()
+        rows = db.execute(
+            "SELECT m.ttl, a.addr, sum(m.sent), sum(m.recv), sum(m.rtt_sum), min(m.rtt_min), "
+            "max(m.rtt_max), sum(m.jit_sum), sum(m.jit_n), max(a.name) FROM minutes m "
+            "JOIN runs r ON r.id = m.run JOIN addrs a ON a.id = m.addr "
+            "WHERE r.target = ? AND m.minute BETWEEN ? AND ? GROUP BY m.ttl, a.addr ORDER BY m.ttl",
+            (target, lo, hi)).fetchall()
     out: Dict[int, HopRow] = {}
     for ttl, addr, sent, recv, rtt_sum, rmin, rmax, jsum, jn, name in rows:
         hop = out.setdefault(ttl, HopRow(ttl, 0, 0))

@@ -248,3 +248,199 @@ def test_a_slow_target_still_counts_as_recording(tmp_path):
         reader.close()
         rec.end_run(run)
         rec.close()
+
+
+# --- a destination that never answers (2026-12 review, A5) -----------------------
+
+def _silent(rec, clock, run, start, minutes=20, last_lost_every=0):
+    """A run to a host that never answers pings, as the engine records it:
+    the first trace probes every TTL to 30 once (routers at 1 to 11, nothing
+    past them), then each round probes hops 1 to 11, a second apart."""
+    rec.set_target_ip(run, DEST)
+    clock.t = start
+    for ttl in range(1, 31):
+        rec.probe(run, start, 0, ttl, f"198.51.100.{ttl}" if ttl <= 11 else None,
+                  float(ttl) if ttl <= 11 else None, 11013 if ttl <= 11 else 11010)
+    rec.route(run, start, [[f"198.51.100.{ttl}"] for ttl in range(1, 12)])
+    for i in range(1, minutes * 60):
+        clock.t = start + i
+        for ttl in range(1, 12):
+            lost = ttl == 11 and last_lost_every and i % last_lost_every == 0
+            rec.probe(run, clock.t, i, ttl, None if lost else f"198.51.100.{ttl}",
+                      None if lost else float(ttl), 11010 if lost else 11013)
+    clock.t = start + minutes * 60 + 61
+    assert rec.flush()
+
+
+def test_a_destination_that_never_answers_is_not_called_the_destination(tmp_path):
+    """The deepest hop of each minute was taken for the destination: a
+    router's 6% loss and 11 ms were "the destination's", and the first
+    minute's one-probe rows out to TTL 30 made it 100% lost then."""
+    clock = Clock()
+    rec = Recorder(tmp_path, clock=clock).start()
+    run = rec.begin_run("quiet.example.net", "icmp", None, {})
+    _silent(rec, clock, run, T0, last_lost_every=16)
+    rec.end_run(run)
+    rec.close()
+    reader = Reader(tmp_path)
+    try:
+        end = investigate.path_end(reader, "quiet.example.net", T0, T0 + 1200)
+        assert not end.destination and end.ttls == (11,)
+        assert end.point.avg == 11.0
+        assert end.point.loss_pct == pytest.approx(100 * 74 / 1200, abs=0.01)
+        pts = investigate.series(reader, "quiet.example.net", T0, T0 + 1199, buckets=20)
+        assert len(pts) == 20 and all(p.avg == 11.0 for p in pts)
+        assert pts[0].loss_pct < 10, "the first trace's lost probes past hop 11 aren't the end of the path"
+        (route,) = investigate.routes(reader, "quiet.example.net", T0, T0 + 1200, now=T0 + 1300)
+        assert route.dest_avg == 11.0, "the route's numbers are the last hop's, as the page says"
+    finally:
+        reader.close()
+
+
+def test_the_hops_table_leaves_out_the_first_traces_leftovers(tmp_path):
+    clock = Clock()
+    rec = Recorder(tmp_path, clock=clock).start()
+    run = rec.begin_run("quiet.example.net", "icmp", None, {})
+    _silent(rec, clock, run, T0)
+    rec.end_run(run)
+    rec.close()
+    reader = Reader(tmp_path)
+    try:
+        rows = investigate.hops(reader, "quiet.example.net", T0, T0 + 1200, trim=True)
+        assert [h.ttl for h in rows] == list(range(1, 12))
+        assert len(investigate.hops(reader, "quiet.example.net", T0, T0 + 1200)) == 30, \
+            "untrimmed, for the callers that only ask which routers answered"
+    finally:
+        reader.close()
+
+
+def test_a_destination_down_for_the_whole_range_is_still_the_destination(tmp_path):
+    """An hour on which it answered, then an hour of outage: the second hour
+    alone has nothing from its address, and it is still the destination,
+    100% lost, and still in the Hops table."""
+    clock = Clock()
+    rec = Recorder(tmp_path, clock=clock).start()
+    run = rec.begin_run("svc.example.com", "icmp", None, {})
+    rec.set_target_ip(run, DEST)
+    _an_hour(rec, clock, run, T0, R2, 10.0)
+    _an_hour(rec, clock, run, T0 + HOUR, R2, 10.0, lose_every=1)
+    rec.end_run(run)
+    rec.close()
+    reader = Reader(tmp_path)
+    try:
+        end = investigate.path_end(reader, "svc.example.com", T0 + HOUR + 60, T0 + 2 * HOUR)
+        assert end.destination and end.ttls == (3,) and end.point.loss_pct == 100.0
+        rows = investigate.hops(reader, "svc.example.com", T0 + HOUR + 60, T0 + 2 * HOUR, trim=True)
+        assert [h.ttl for h in rows] == [3]
+    finally:
+        reader.close()
+
+
+def test_a_refused_connection_is_the_destination_answering(tmp_path):
+    """TCP: a closed port answers with a reset, from the destination's own
+    address, with no round trip."""
+    clock = Clock()
+    rec = Recorder(tmp_path, clock=clock).start()
+    run = rec.begin_run("svc.example.com", "tcp", 443, {})
+    rec.set_target_ip(run, DEST)
+    for i in range(0, 600, 5):
+        clock.t = T0 + i
+        rec.probe(run, clock.t, i, 1, R1a, 2.0, 11013)
+        rec.probe(run, clock.t, i, 2, DEST, None, 10061)
+    clock.t = T0 + 700
+    rec.end_run(run)
+    rec.close()
+    reader = Reader(tmp_path)
+    try:
+        end = investigate.path_end(reader, "svc.example.com", T0, T0 + 600)
+        assert end.destination and end.ttls == (2,) and end.point.loss_pct == 100.0
+        assert [h.ttl for h in investigate.hops(reader, "svc.example.com", T0, T0 + 600, trim=True)] == [1, 2]
+    finally:
+        reader.close()
+
+
+def test_the_destinations_minutes_are_not_mixed_with_a_routers(tmp_path):
+    """One run reached its address, the next (a name that moved to a host
+    that ignores pings) didn't: over both, the line is the destination's
+    alone, with nothing where it wasn't measured."""
+    clock = Clock()
+    rec = Recorder(tmp_path, clock=clock).start()
+    first = rec.begin_run("svc.example.com", "icmp", None, {})
+    rec.set_target_ip(first, DEST)
+    _an_hour(rec, clock, first, T0, R2, 10.0)
+    rec.end_run(first)
+    second = rec.begin_run("svc.example.com", "icmp", None, {})
+    _silent(rec, clock, second, T0 + HOUR + 60)
+    rec.end_run(second)
+    rec.close()
+    reader = Reader(tmp_path)
+    try:
+        end = investigate.path_end(reader, "svc.example.com", T0, T0 + 3 * HOUR)
+        assert end.destination and end.point.avg == 10.0
+        pts = investigate.series(reader, "svc.example.com", T0, T0 + 3 * HOUR, buckets=10 ** 6)
+        assert pts and all(p.t < T0 + HOUR + 60 for p in pts)
+    finally:
+        reader.close()
+
+
+def test_a_destination_that_starts_answering_is_seen_on_the_next_load(tmp_path):
+    """What a run's record says is kept between loads and only the minutes
+    since are read: the answer that comes later must still count."""
+    clock = Clock()
+    rec = Recorder(tmp_path, clock=clock).start()
+    run = rec.begin_run("late.example.net", "icmp", None, {})
+    _silent(rec, clock, run, T0, minutes=5)
+    reader = Reader(tmp_path)
+    try:
+        assert not investigate.path_end(reader, "late.example.net", T0, clock.t).destination
+        start = T0 + 400
+        for i in range(0, 300):
+            clock.t = start + i
+            for ttl in range(1, 12):
+                rec.probe(run, clock.t, i, ttl, f"198.51.100.{ttl}", float(ttl), 11013)
+            rec.probe(run, clock.t, i, 12, DEST, 30.0, 0)
+        clock.t = start + 361
+        assert rec.flush()
+        end = investigate.path_end(reader, "late.example.net", start, clock.t)
+        assert end.destination and end.ttls == (12,) and end.point.avg == 30.0
+    finally:
+        reader.close()
+        rec.end_run(run)
+        rec.close()
+
+
+def test_a_run_where_nothing_answered_says_so(tmp_path):
+    clock = Clock()
+    rec = Recorder(tmp_path, clock=clock).start()
+    run = rec.begin_run("dark.example.net", "icmp", None, {})
+    rec.set_target_ip(run, DEST)
+    for ttl in range(1, 31):
+        rec.probe(run, T0, 0, ttl, None, None, 11010)
+    clock.t = T0 + 120
+    rec.end_run(run)
+    rec.close()
+    reader = Reader(tmp_path)
+    try:
+        end = investigate.path_end(reader, "dark.example.net", T0, T0 + 120)
+        assert end.point is None and end.silent
+        assert investigate.hops(reader, "dark.example.net", T0, T0 + 120, trim=True) == []
+        assert not investigate.path_end(reader, "dark.example.net", T0 + 600, T0 + 900).silent
+    finally:
+        reader.close()
+
+
+def test_a_run_with_no_address_recorded_ends_at_its_destination_as_before(tmp_path):
+    """A run whose address was never recorded: nothing says its last hop
+    isn't the destination, so it is read as it always was."""
+    clock = Clock()
+    rec = Recorder(tmp_path, clock=clock).start()
+    run = rec.begin_run("svc.example.com", "icmp", None, {})
+    _an_hour(rec, clock, run, T0, R2, 10.0)
+    rec.end_run(run)
+    rec.close()
+    reader = Reader(tmp_path)
+    try:
+        end = investigate.path_end(reader, "svc.example.com", T0, T0 + HOUR)
+        assert end.destination and end.ttls == (3,) and end.point.avg == 10.0
+    finally:
+        reader.close()

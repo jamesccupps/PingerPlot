@@ -117,6 +117,49 @@ def test_picking_a_hop_graphs_it(page, app):
     assert all(p.avg == 2.0 for p in page.data["series"] if p.avg is not None)
 
 
+def _record_quiet(now):
+    """Twenty minutes to a host that never answers pings, as the engine
+    records it: a first trace out to TTL 30, then rounds to hop 2."""
+    t0 = (int(now // 60) - 21) * 60.0
+    clock = [t0]
+    rec = history.Recorder(clock=lambda: clock[0]).start()
+    run = rec.begin_run("quiet.example.net", "icmp", None, {})
+    rec.set_target_ip(run, DEST)
+    for ttl in range(1, 31):
+        addr = {1: R1, 2: R2}.get(ttl)
+        rec.probe(run, t0, 0, ttl, addr, 2.0 * ttl if addr else None, 11013 if addr else 11010)
+    for i in range(2, 1200, 2):
+        clock[0] = t0 + i
+        rec.probe(run, clock[0], i, 1, R1, 2.0, 11013)
+        lost = (i // 2) % 10 == 1               # 60 of the 600 probes at hop 2
+        rec.probe(run, clock[0], i, 2, None if lost else R2, None if lost else 4.0, 11010 if lost else 11013)
+    clock[0] = now
+    rec.end_run(run)
+    rec.close()
+
+
+def test_a_destination_that_never_answers_is_named_as_the_last_hop(page, app):
+    """It was "4 ms average, 10% loss at the destination", from a router,
+    with 28 more hops of one lost probe each in the Hops table."""
+    _record_quiet(time.time())
+    page.target_var.set("quiet.example.net")
+    page._pick_target()
+    page.data = None
+    _drain(app)
+    summary = page.summary.cget("text")
+    assert "no reply from the destination" in summary and "at the destination" not in summary
+    assert "Last hop that answers (hop 2): 4.0 ms average, 10.0% loss" in summary
+    assert page.chart_note.cget("text").startswith("Graphing the last hop that answers.")
+    assert page.routes_tree.heading("loss", "text") == "Last hop loss"
+    assert [page.hops_tree.item(i, "text") for i in page.hops_tree.get_children()] == ["Hop 1", "Hop 2"]
+    page.target_var.set("svc.example.com")
+    page._pick_target()
+    page.data = None
+    _drain(app)
+    assert page.summary.cget("text").endswith("at the destination")
+    assert page.routes_tree.heading("loss", "text") == "Destination loss"
+
+
 def test_an_empty_history_says_so(app):
     app._show_page("history")
     _drain(app)

@@ -3,7 +3,8 @@
 Pick a target and a range (the last hour to the last year, stepped back and
 forth), and the page shows:
 
-* a chart of the destination's latency and loss (or any hop's, picked from
+* a chart of the destination's latency and loss (of the last hop that
+  answers, for a destination that never did; or any hop's, picked from
   the Hops table), with the route in use drawn as a coloured band above it
   and reroutes and alerts marked; hovering reads out the moment under the
   pointer;
@@ -68,6 +69,18 @@ def _duration(seconds: float) -> str:
     return f"{seconds // 86400} d {seconds % 86400 // 3600} h"
 
 
+def at_last_hop(end: Optional[investigate.End]) -> bool:
+    """Whether the chart's line (no hop picked) is the last hop that answers
+    rather than the destination: the target's own address never answered in
+    the range (it ignores pings, or was down all along), so a router is at
+    the end of the path, and its numbers aren't the destination's."""
+    return end is not None and end.point is not None and not end.destination
+
+
+def _hop_numbers(ttls) -> str:
+    return f"hop {ttls[0]}" if len(ttls) == 1 else f"hops {ttls[0]} to {ttls[-1]}"
+
+
 def route_colour(index: int, dark: bool) -> str:
     """Colour for the ``index``-th route ever recorded to a target (stable,
     so a route keeps its colour whatever range is shown)."""
@@ -105,7 +118,8 @@ def draw_chart(c, ink, data: dict, dark: bool, hop: Optional[int]) -> None:
         c.create_line(x0, y, x1, y, fill=ink.col["grid"])
         c.create_text(x0 - S(8), y, text=f"{y_max * frac:g}", anchor="e",
                       fill=ink.col["axis_text"], font=ink.font(-2))
-    what = "Destination" if hop is None else f"Hop {hop}"
+    what = (("Last hop that answers" if at_last_hop(data.get("end")) else "Destination")
+            if hop is None else f"Hop {hop}")
     c.create_text(x0, S(10), text=f"{what} · latency (ms) and loss", anchor="w",
                   fill=ink.col["title"], font=ink.font(-1, "semibold"))
     for i in range(5):
@@ -405,13 +419,12 @@ class HistoryPage(ttk.Frame):
                 target = targets[0]
             data = {"targets": targets, "target": target, "since": since, "until": until,
                     "series": [], "hops": [], "routes": [], "events": [], "route_index": {},
-                    "dest": None, "error": ""}
+                    "end": None, "error": ""}
             if target:
-                whole = investigate.series(reader, target, since, until, buckets=1)
-                data["dest"] = whole[0] if whole else None
+                data["end"] = investigate.path_end(reader, target, since, until)
                 data["series"] = investigate.series(reader, target, since, until,
                                                     buckets=SERIES_BUCKETS, ttl=hop)
-                data["hops"] = investigate.hops(reader, target, since, until)
+                data["hops"] = investigate.hops(reader, target, since, until, trim=True)
                 data["anchors"] = locating.anchors(
                     investigate.named_routers(reader, since, until)
                     + [(r.name, r.rtt_min) for h in data["hops"] for r in h.routers])
@@ -421,7 +434,7 @@ class HistoryPage(ttk.Frame):
                 data["runs"] = [dict(r) for r in reader.runs(target)]
         except Exception as exc:  # a locked or damaged file: say so, don't die
             data = {"targets": [], "target": target, "since": since, "until": until, "series": [],
-                    "hops": [], "routes": [], "events": [], "route_index": {}, "dest": None,
+                    "hops": [], "routes": [], "events": [], "route_index": {}, "end": None,
                     "error": str(exc)}
         finally:
             reader.close()
@@ -454,21 +467,30 @@ class HistoryPage(ttk.Frame):
             self.summary.configure(text="Nothing recorded yet.")
             self.detail.configure(text="Add a target on the Targets page; what it measures appears here.")
         else:
-            dest = d["dest"]
+            end = d["end"]
             reroutes = sum(1 for e in d["events"] if e["kind"] == "route")
             alerts = sum(1 for e in d["events"] if e["kind"] == "alert")
             when = f"{_when(d['since'], span)} to {'now' if self.until is None else _when(d['until'], span)}"
-            if dest and dest.sent:
+            p = end.point if end is not None else None
+            if p is not None and p.sent and end.destination:
                 self.summary.configure(
-                    text=f"{d['target']}: {fmt_ms(dest.avg)} ms average, {dest.loss_pct:.1f}% loss "
+                    text=f"{d['target']}: {fmt_ms(p.avg)} ms average, {p.loss_pct:.1f}% loss "
                          f"at the destination")
+            elif p is not None and p.sent:
+                self.summary.configure(
+                    text=f"{d['target']}: no reply from the destination in this range. Last hop that "
+                         f"answers ({_hop_numbers(end.ttls)}): {fmt_ms(p.avg)} ms average, "
+                         f"{p.loss_pct:.1f}% loss")
+            elif end is not None and end.silent:
+                self.summary.configure(text=f"{d['target']}: nothing answered in this range")
             else:
                 self.summary.configure(text=f"{d['target']}: nothing recorded in this range")
             self.detail.configure(text=f"{when}  ·  {len(d['routes'])} route(s)  ·  {reroutes} reroute(s) "
                                        f"or moves  ·  {alerts} alert(s)")
+        end = "the last hop that answers" if at_last_hop(d.get("end")) else "the destination"
         self.chart_note.configure(
-            text="Graphing the destination. Pick a hop under Hops to graph it." if self.hop is None
-            else f"Graphing hop {self.hop}. Pick the last hop to go back to the destination.")
+            text=f"Graphing {end}. Pick a hop under Hops to graph it." if self.hop is None
+            else f"Graphing hop {self.hop}. Pick the last hop to go back to {end}.")
         self._fill_routes()
         self._fill_hops()
         self._fill_events()
@@ -486,6 +508,11 @@ class HistoryPage(ttk.Frame):
     def _fill_routes(self) -> None:
         tree = self.routes_tree
         tree.delete(*tree.get_children())
+        # Each route's numbers are those of the chart's line: the
+        # destination's, or the last hop's where it never answered.
+        last = at_last_hop(self.data.get("end"))
+        tree.heading("avg", text="Last hop avg" if last else "Destination avg")
+        tree.heading("loss", text="Last hop loss" if last else "Destination loss")
         dark = self.app.look.dark
         for r in self.data["routes"]:
             colour = route_colour(self.data["route_index"].get(r.id, -1), dark)
