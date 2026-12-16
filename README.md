@@ -341,7 +341,8 @@ pinned run measured something different from a plain one.
 ## History
 
 Everything PingerPlot measures is kept, with nothing to set up: every probe and the router that answered it,
-per-minute loss, latency and jitter for each hop and router, every event (alerts, reroutes, DNS moves, warnings),
+per-minute loss, latency and jitter for each hop and router (and hourly summaries of the same, kept for years),
+every event (alerts, reroutes, DNS moves, warnings),
 and which route each target was on, when. It goes into one SQLite database on this computer (see
 [Where it keeps things](#where-it-keeps-things)), shared by the window and the headless runner.
 
@@ -354,7 +355,8 @@ and which route each target was on, when. It goes into one SQLite database on th
   services answer with a few addresses out of a larger pool, a different few each time, and following each one
   would start the target over every few minutes. Round-robin DNS that only rotates the order isn't a move.
 - **Settings → Recording**: turn it off, choose how long to keep probes (7 days), minute summaries and events (a
-  year), and a size limit (1 GB). Past the limit the oldest of whichever kind takes the most room goes first, Events
+  year), hourly summaries (10 years; made from the minute summaries two hours after each hour ends), and a size
+  limit (1 GB). Past the limit the oldest of whichever kind takes the most room goes first, Events
   say so once a session, and **Stored in** shows how far back probes and summaries really go. At 25 targets, 1 GB
   holds about a day and a half of probes: raise it, or record fewer probes, to keep more. **What to record** picks which parts are kept.
   **Open folder** shows the file; **Clear history** empties it. Changes apply at once, to running targets too.
@@ -377,16 +379,21 @@ stepped back and forth with **Earlier** and **Later**, or opened from a target's
 
 - A chart of the destination's latency and loss (or, for a destination that never answered, the last hop that
   does, and it says so), with the route in use drawn as a numbered color band above it and reroutes and alerts
-  marked. A stretch with nothing recorded is a gap in the line. Hovering reads out the
-  moment under the pointer.
+  marked. The line is each bucket's average, with a band from the best reply to the worst, so a spike inside a
+  long bucket isn't averaged away; time nothing was monitoring (between runs, before the first, after the last) is
+  shaded grey and the line doesn't join across it. Hovering reads out the moment under the pointer. A range of 25
+  days or more is read from the hourly summaries, so a year loads in under a second.
+- **Where the trouble was** over the range, in the same words as the live Map.
 - **Routes**: each route taken in the range, how long and what share of the time, and the destination's latency
   and loss while on it, so the bad path stands out.
 - **Hops**: every router that answered at each hop and how it did, so "which router?" has an answer. Pick a hop
   to graph it instead of the destination.
 - **Events**: alerts, reroutes, DNS moves, warnings and notes, filtered by kind and searched.
-- **Export…**: the range's events, minute summaries or every probe, as CSV.
+- **Export…**: a report on the range as one HTML file for a ticket (the target and range, a summary, where the
+  trouble was, the chart, the routes and when each was in use, the hops and the events; nothing in it is fetched
+  from anywhere, and it prints on a light page), or the range's events, minute summaries or every probe as CSV.
 
-The file is plain SQLite (tables `runs`, `probes`, `minutes`, `events`, `routes`, `segments`), so any SQLite tool
+The file is plain SQLite (tables `runs`, `probes`, `minutes`, `hours`, `events`, `routes`, `segments`), so any SQLite tool
 can open it too.
 
 ## Sessions, logs and comparing runs
@@ -488,7 +495,7 @@ warnings such as a probe log it couldn't open or a webhook that wasn't delivered
 
 It records into the same [history](#history) as the window, so the window shows what it measured. A `recording`
 object in the config changes that: `"recording": {"enabled": false}` turns it off, and `probe_days`,
-`summary_days`, `event_days` and `max_mb` set how much is kept, as in Settings → Recording. What it leaves out
+`summary_days`, `hour_days`, `event_days` and `max_mb` set how much is kept, as in Settings → Recording. What it leaves out
 follows the window's **Settings → Recording**, read from the history file itself, so the two agree.
 
 Targets in one config share probes of the hops they have in common, as in the window; `"share_hops": false` in

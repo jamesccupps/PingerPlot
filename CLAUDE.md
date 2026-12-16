@@ -46,6 +46,15 @@ site-packages enabled; `py -3.12` matches the release build). Linux needs
   `period()` = max(10, sharers) rounds, turns by join order (`turn()`), `due()` also fires once the period passed.
   ICMP only. `_gather_range(..., shared)` gets the extra argument only when there is something to share: many tests
   replace `_gather_range` with `(lo, hi, gen)` lambdas.
+- `pingerplot/report_html.py`: the History range as one HTML file; `SvgCanvas` lets `gui_history.draw_chart` draw the
+  chart as inline SVG, so report and page can't drift. Everything from the network or a user goes through
+  `html.escape`; written to `<path>.part` via `settings.open_temp`, then `os.replace`.
+- **History file versions**: meta `schema` stays 1 for additive changes (1.8 refuses to record into a file above 1,
+  which would turn off an older headless runner sharing the file); meta `layout` counts additive changes (2 = the
+  `hours` table). `hours` is rolled up from `minutes` at clean-up (`Recorder._roll_up`) behind meta `hours_until`,
+  2 h behind, in one IMMEDIATE transaction so two programs never roll an hour twice; an older file is backfilled in
+  batches with the cap and the minutes' age clean-up held meanwhile. Ranges of `HOURS_FROM_S` (25 days) or more read
+  hours, then the minutes after the mark. `SELECT min(x), max(x)` in one statement scans; use two.
 - `pingerplot/model.py`: `Hop` (ring buffer of `Sample`s, statistics), `HopView` (immutable snapshot for the UI),
   `mos()`, `csv_safe()`, `hop_from_session()` (the one session-hop parser), `draw_version()`.
 - `pingerplot/icmp.py`: the Windows backend (`IcmpSendEcho`, `IcmpSendEcho2Ex` for a source address) and the

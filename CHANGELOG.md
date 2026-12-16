@@ -24,6 +24,25 @@ All notable changes to PingerPlot are recorded here. The format follows
   only. On by default; Settings → Probing → **Probe shared hops once**
   (`share_hops` in a headless config) turns it off. A hop's Details say when its
   probe is shared, and with how many targets.
+- **A report on a History range**: Export… → "Report on this range (HTML)…"
+  saves one self-contained HTML file to attach to a ticket. It has the target
+  and range, a summary (probes sent and lost, average, best, worst, the
+  destination's 95th percentile for ranges up to 6 hours that the probes still
+  cover, how much of the range was monitored), where the trouble was, the
+  chart, the routes and when each was in use, the hops and the events. Nothing
+  in it is fetched from anywhere, and it prints on a light page.
+- **Where the trouble was** for any History range, in the same words as the
+  live Map.
+- **A best-to-worst band** behind the History chart's latency line, so a spike
+  inside a long bucket is no longer averaged away.
+- **Time nothing was monitoring** is shaded on the History chart (between
+  runs, before the first, after the last), and the line no longer joins across
+  it.
+- **Hourly summaries**: a new table rolled up from the minute summaries, kept
+  10 years by default (Settings → Recording, "Keep hourly summaries for
+  (days)"; `hour_days` in a headless config). A history from 1.8 or earlier is
+  rolled up once, in the background, and a 1.8 copy sharing the file keeps
+  recording into it.
 
 ### Fixed
 
@@ -33,6 +52,12 @@ All notable changes to PingerPlot are recorded here. The format follows
   Windows each TCP probe is now one SYN, answered or not; on Linux, which
   can't be told to send only one, a handshake that needed a resent SYN counts
   as lost.
+- **"Where the trouble was" named the old route's router** for loss that came
+  with a reroute. A hop answered by several routers in different places is now
+  "the 2 routers at hop N".
+- **The History CSV export could be led through a planted link** in a copy
+  running as administrator. It is now written like the other files such a copy
+  writes, refusing links and junctions.
 
 ### Changed
 
@@ -42,6 +67,12 @@ All notable changes to PingerPlot are recorded here. The format follows
   per probe a closed port is reported when the refusal arrives (0.1 ms on
   loopback, from 2,053 ms). The 3 s minimum is kept only on a Windows where
   that isn't possible.
+- **History ranges of 25 days or more are read from the hourly summaries.** On
+  a synthetic year of 3 targets, "Last year" loads in 0.6 s instead of 37 s and
+  "Last 30 days" in 0.05 s instead of 2.6 s. Their chart points are whole hours,
+  and Routes credits each hour to the route in use at its middle.
+- **The size limit no longer reads whole tables** to find what to trim: 1.5 s a
+  table on a 2 GB file, now a lookup.
 
 ## [1.8.0] — 2026-12-16
 
