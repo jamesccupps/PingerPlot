@@ -35,6 +35,7 @@ IP_REQ_TIMED_OUT = 11010
 IP_BAD_ROUTE = 11012
 IP_TTL_EXPIRED_TRANSIT = 11013
 IP_TTL_EXPIRED_REASSEM = 11014
+IP_GENERAL_FAILURE = 11050
 # Not an IP_STATUS: a Win32 error IcmpSendEcho2Ex returns when SourceAddress is
 # not an address this machine holds. Worth naming, because "status 1214" tells
 # an operator nothing and the cause is a one-line fix.
@@ -42,6 +43,10 @@ ERROR_INVALID_NETNAME = 1214
 # A TCP probe the destination refused: the host answered, its port is closed.
 # Winsock's own number for it (WSAECONNREFUSED), which no IP_STATUS code uses.
 TCP_REFUSED = 10061
+# Win32 errors IcmpSendEcho can leave in GetLastError when the stack has no
+# route for the probe (ping.exe prints "transmit failed. Error code 1231").
+ERROR_NETWORK_UNREACHABLE = 1231
+ERROR_HOST_UNREACHABLE = 1232
 
 _STATUS_TEXT = {
     IP_SUCCESS: "ok",
@@ -57,8 +62,11 @@ _STATUS_TEXT = {
     IP_BAD_ROUTE: "bad route",
     IP_TTL_EXPIRED_TRANSIT: "ttl expired (hop)",
     IP_TTL_EXPIRED_REASSEM: "ttl expired (reassembly)",
+    IP_GENERAL_FAILURE: "general failure",
     ERROR_INVALID_NETNAME: "source address is not on this machine",
     TCP_REFUSED: "port closed (connection refused)",
+    ERROR_NETWORK_UNREACHABLE: "no route to the network",
+    ERROR_HOST_UNREACHABLE: "no route to the host",
 }
 
 
@@ -66,6 +74,22 @@ _STATUS_TEXT = {
 # router's address, which is not the address of the hop the probe was for.
 UNREACHABLE = frozenset((IP_DEST_NET_UNREACHABLE, IP_DEST_HOST_UNREACHABLE,
                          IP_DEST_PROT_UNREACHABLE, IP_DEST_PORT_UNREACHABLE))
+
+# Statuses only this computer's own stack gives, for a probe it never sent:
+# no route, the adapter down or gone, the chosen source address gone.
+# IcmpSendEcho returns them with no reply at all (IP_GENERAL_FAILURE is
+# ping.exe's "transmit failed. General failure."). A timeout is not one: a
+# probe that times out may have left and had its answer lost anywhere.
+NOT_SENT = frozenset((IP_NO_RESOURCES, IP_HW_ERROR, IP_BAD_ROUTE, IP_GENERAL_FAILURE,
+                      ERROR_INVALID_NETNAME, ERROR_NETWORK_UNREACHABLE, ERROR_HOST_UNREACHABLE))
+
+
+def failed_here(r: "PingResult") -> bool:
+    """Whether ``r`` is a probe this computer couldn't send. An unreachable
+    with no router's address counts: that is how a failed send() comes back
+    from the POSIX backend (ENETUNREACH, EHOSTUNREACH), and IcmpSendEcho
+    returns no address without a reply."""
+    return r.address is None and (r.status in NOT_SENT or r.status in UNREACHABLE)
 
 
 def status_text(status: int) -> str:

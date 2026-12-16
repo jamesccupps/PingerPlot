@@ -377,7 +377,9 @@ def ping(
 def _send_failure_status(exc: OSError) -> int:
     """A send that fails locally still has to become a PingResult, not an
     exception — a single unroutable target must not abort the round."""
-    if exc.errno == errno.ENETUNREACH:
+    if exc.errno in (errno.ENETUNREACH, errno.ENETDOWN):
+        # ENETDOWN is the network being down: it was a timeout, which reads
+        # as loss on the path rather than this computer being cut off.
         return IP_DEST_NET_UNREACHABLE
     if exc.errno in (errno.EHOSTUNREACH, errno.EHOSTDOWN):
         return IP_DEST_HOST_UNREACHABLE

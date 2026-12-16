@@ -387,6 +387,10 @@ class Monitor:
         self._dns_absent_since: Optional[float] = None  # when a lookup first left out the address probed
         self._dns_stay_told = False
         self._port_closed = False   # the destination's last answer was a refused TCP connection
+        # When this computer's network went down (time.time()), None while
+        # it's up; and rounds since, whose probes left it and got no answer.
+        self._offline_since: Optional[float] = None
+        self._offline_quiet = 0
 
         self._lock = threading.RLock()
         self._thread: Optional[threading.Thread] = None
@@ -521,6 +525,8 @@ class Monitor:
             self._dns_absent_since = None
             self._dns_stay_told = False
             self._port_closed = False
+            self._offline_since = None
+            self._offline_quiet = 0
             self._events.clear()
             self._active_alerts.clear()
             self._alert_clean.clear()
@@ -1253,7 +1259,9 @@ class Monitor:
             proto += f" from {self.source_ip}"
         scope = "destination only" if self.final_hop_only else f"{route_len} hops"
         base = f"Monitoring {self.target_input} [{self.target_ip}] via {proto} - {scope}"
-        if not self.reached_target:
+        if self._offline_since is not None:
+            base += " (this computer's network is down: alerts held)"
+        elif not self.reached_target:
             base += " (destination not answering)"
         n_alerts = len(self._active_alerts)
         if n_alerts:
@@ -1432,11 +1440,15 @@ class Monitor:
         sent = time.time()
         if self.final_hop_only:
             r = self._do_probe(1, ip_ttl=FINAL_HOP_TTL)
+            if self._held({1: r}, sent):
+                return 1
             self._apply_probe(1, r, gen, sent)
             self._note_port(r)
             return 1
 
         results = self._gather_range(1, route_len, gen)
+        if self._alive(gen) and self._held(results, sent):
+            return route_len
         min_reached: Optional[int] = None
         for ttl in range(1, route_len + 1):
             if not self._alive(gen):    # stop()/superseded during the round:
@@ -1494,6 +1506,87 @@ class Monitor:
                     return found
                 self._search_at = self._unreached + min(self._unreached, SEARCH_GAP_MAX)
         return route_len
+
+    # --- this computer's own network ------------------------------------------
+    def _held(self, results: Dict[int, icmp.PingResult], sent: float) -> bool:
+        """Whether a round is held back because this computer's network is
+        down. Sleep, wake and a Wi-Fi drop failed every probe of every target
+        here, which read as loss on all of them at once: a loss alert each,
+        with its sound, notification and webhook.
+
+        A held round is in the probe CSV, with the status each probe got,
+        and nowhere else: not in the hops' samples (statistics and the alert
+        window), not in the history (whose loss it would be), not in the
+        route or the search for a missing destination. What the path did
+        then is unknown, not lost; the down and back events say why the
+        record has a gap. The rounds are held until something on the path
+        answers again (hop 1, usually), so the minute after a reconnect that
+        waits on DHCP or ARP doesn't count either, or until the probes have
+        left this computer for an alert window of rounds with nothing
+        answering: that is no longer this computer's network."""
+        answered = any(r.responded or r.reached for r in results.values())
+        if self._offline_since is None:
+            why = None if answered else self._cut_off(results.values())
+            if why is None:
+                return False
+            self._offline_since = time.time()
+            self._offline_quiet = 0
+            self._log_event("warn", f"This computer's network is down ({why}). "
+                                    f"Alerts for {self.target_input} are held until it's back.")
+        elif answered:
+            self._back_online()
+            return False
+        elif self._cut_off(results.values()) is None:
+            self._offline_quiet += 1
+            if self._offline_quiet >= self.alert_window:
+                self._back_online(f"; nothing on the path to {self.target_input} has answered since")
+                return False
+        else:
+            self._offline_quiet = 0
+        for ttl in sorted(results):
+            self._log_probe(ttl, results[ttl], sent)
+        return True
+
+    def _back_online(self, note: str = "") -> None:
+        down = time.time() - (self._offline_since or time.time())
+        self._offline_since = None
+        self._offline_quiet = 0
+        took = f"{down:.0f} s" if down < 120 else f"{down / 60:.0f} min"
+        self._log_event("info", f"This computer's network is back (it was down for {took}){note}")
+
+    def _cut_off(self, results) -> Optional[str]:
+        """Why none of a round's probes left this computer, or None if any
+        may have. Nothing answered, not even hop 1, and every probe failed
+        here: a status only the local stack gives (icmp.failed_here), or this
+        computer itself saying the target can't be reached (it got no answer
+        to its ARP for the gateway). TCP and UDP probes report a failed
+        connect or send as a timeout, so for a round that timed out the
+        route table is asked instead, which sends nothing: no route from
+        here is as local as a failure gets."""
+        rs = list(results)
+        if not rs or any(r.responded or r.reached for r in rs):
+            return None
+        if all(icmp.failed_here(r) or self._said_here(r) for r in rs):
+            r = rs[0]
+            return ("this computer reports " if r.address else "") + icmp.status_text(r.status)
+        if any(r.address for r in rs):
+            return None     # a router answered: the network past this computer is there
+        return self._no_route()
+
+    def _said_here(self, r: icmp.PingResult) -> bool:
+        """An "unreachable" that this computer gave itself. Binding to an
+        address asks the stack whether it holds it, and sends nothing."""
+        return (r.status in icmp.UNREACHABLE and bool(r.address)
+                and (r.address == self._local_ip or tcpudp.source_problem(r.address) is None))
+
+    def _no_route(self) -> Optional[str]:
+        if not self.target_ip:
+            return None
+        try:
+            tcpudp.local_ip_for(self.target_ip)
+        except OSError as exc:
+            return f"no route to {self.target_ip}: {exc.strerror or exc}"
+        return None
 
     def _found(self) -> None:
         """The destination answered (or the run starts over): nothing is being
@@ -1636,6 +1729,10 @@ class Monitor:
 
     # --- alerts ------------------------------------------------------------
     def _evaluate_alerts(self, route_len: int) -> None:
+        if self._offline_since is not None:
+            # Held: a round this computer couldn't send says nothing about
+            # the path, so it neither raises, refreshes nor clears an alert.
+            return
         if not self.alert_enabled or not self.reached_target or route_len < 1:
             self._clear_all_alerts()
             return

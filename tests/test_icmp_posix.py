@@ -207,6 +207,14 @@ def test_send_failures_become_statuses_not_exceptions():
     assert icmp_posix._send_failure_status(OSError(errno.EINVAL, "x")) == icmp.IP_REQ_TIMED_OUT
 
 
+def test_a_network_that_is_down_is_a_failure_here_not_a_timeout():
+    """ENETDOWN read as a timeout: loss on the path, where it is this
+    computer that's cut off (monitor._held)."""
+    status = icmp_posix._send_failure_status(OSError(errno.ENETDOWN, "x"))
+    assert status == icmp.IP_DEST_NET_UNREACHABLE
+    assert icmp.failed_here(icmp.PingResult(status, None, None, False))
+
+
 # --- availability ----------------------------------------------------------
 
 def test_availability_is_answered_by_the_kernel_not_by_platform_name():

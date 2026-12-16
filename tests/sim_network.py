@@ -43,12 +43,21 @@ class SimPath:
         # While down, the router at this TTL answers "host unreachable" for
         # every probe that gets as far as it (None: probes just time out).
         self.unreachable_from: Optional[int] = None
+        # This computer's own network is down: every probe fails before it
+        # leaves, with this status (None: it's up), from this address (None:
+        # no reply at all; this computer's own for a failed ARP). TCP and UDP
+        # report a timeout, and the route table has no route (`routed`).
+        self.cut_off: Optional[int] = None
+        self.cut_off_by: Optional[str] = None
+        self.routed = True
         self.target = target
         self.rng = random.Random(seed)
         self.sent: Counter = Counter()  # probes sent, by TTL
 
     def probe(self, ttl: int) -> icmp.PingResult:
         self.sent[ttl] += 1
+        if self.cut_off is not None:
+            return icmp.PingResult(self.cut_off, None, self.cut_off_by, False)
         if ttl < self.distance:
             if self.down and self.unreachable_from is not None and ttl > self.unreachable_from:
                 return icmp.PingResult(icmp.IP_DEST_HOST_UNREACHABLE, None,
@@ -68,6 +77,7 @@ class SimPath:
     def attach(self, m: Monitor) -> None:
         m._gather_range = lambda lo, hi, gen=None: {t: self.probe(t) for t in range(lo, hi + 1)}
         m._do_probe = lambda ttl, ip_ttl=None: self.probe(ttl if ip_ttl is None else ip_ttl)
+        m._no_route = lambda: None if self.routed else f"no route to {self.target}: simulated"
 
 
 class Sim:
