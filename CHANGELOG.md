@@ -6,6 +6,25 @@ All notable changes to PingerPlot are recorded here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- **Hops your targets share are probed once.** Most targets go out through the
+  same first routers (your gateway, your ISP's), and each target probed them
+  itself every round. With 25 targets that is 25 probes a round to a gateway
+  that may answer only a few a second, so hop 1 showed loss on every target
+  that was only the gateway declining to answer. Now, within the window or one
+  headless runner, a hop that targets reach the same way, with the same probe
+  settings, is probed once a round for all of them. Each target still probes
+  those hops itself, taking turns: once every 10 rounds, or once every 25 when
+  25 targets share them, so the gateway gets about one such check a round in
+  all. In a simulation of 25 targets with 4 routers in common, the gateway gets
+  about 47 probes a minute instead of 600; a gateway answering 1 time-exceeded
+  a second goes from 90% loss at hop 1 to about 26% (4% with the targets'
+  rounds in step), 2 a second from 79% to about 1%, 4 a second to none. ICMP
+  only. On by default; Settings → Probing → **Probe shared hops once**
+  (`share_hops` in a headless config) turns it off. A hop's Details say when its
+  probe is shared, and with how many targets.
+
 ### Fixed
 
 - **In TCP mode, path loss read as latency.** Windows resends an unanswered

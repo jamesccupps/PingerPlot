@@ -39,6 +39,13 @@ site-packages enabled; `py -3.12` matches the release build). Linux needs
   thread traces then loops rounds; probes fan out over a pool sized to `max_hops`; reverse DNS on its own pool;
   alerts, events, webhook, probe CSV, session save/load. `start_options()` reproduces a run's options.
   `per_target_log_path()` derives `probe_<target>.csv`.
+- `pingerplot/sharedhops.py`: `SharedHops` (`BROKER`, one per process): a hop several targets share is probed once
+  a round. Key = probe settings + TTL + the routers up to it (`Monitor._share_plan`, from `RouteTracker.settled`);
+  one leader per key, followers wait (never past their timeout + 0.25 s) or take a result fresh for 0.9 x their
+  interval, never twice; `usable()` takes only that router's time-exceeded or a plain timeout. Own checks every
+  `period()` = max(10, sharers) rounds, turns by join order (`turn()`), `due()` also fires once the period passed.
+  ICMP only. `_gather_range(..., shared)` gets the extra argument only when there is something to share: many tests
+  replace `_gather_range` with `(lo, hi, gen)` lambdas.
 - `pingerplot/model.py`: `Hop` (ring buffer of `Sample`s, statistics), `HopView` (immutable snapshot for the UI),
   `mos()`, `csv_safe()`, `hop_from_session()` (the one session-hop parser), `draw_version()`.
 - `pingerplot/icmp.py`: the Windows backend (`IcmpSendEcho`, `IcmpSendEcho2Ex` for a source address) and the

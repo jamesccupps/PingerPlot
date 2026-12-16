@@ -195,6 +195,21 @@ CI starts the app on Ubuntu on every push: the window's self-test, a probe of lo
 - **Loss at a hop in the middle while the destination stays clean is normal.** Many routers rate-limit or ignore
   the "TTL exceeded" messages they're asked to generate. Only loss that carries through to the destination (the
   last row) is a problem on the path.
+- **Hops your targets share are probed once.** Targets that go out through the same first routers (your gateway,
+  your ISP's) share one probe a round for each of those hops, instead of each sending its own. A gateway that
+  rate-limits its "TTL exceeded" replies then stops showing loss at hop 1 that was only the gateway declining to
+  answer 25 probes at once. A hop is shared only while every target using it has the same router there and at every
+  hop before it, with the same source address, packet size, DSCP and reply timeout; a silent or load-balanced hop
+  ends the shared part, and the destination is never shared. What that changes about the numbers:
+  - At a shared hop each target's samples are the shared probes: one lost probe is a loss on every target that took
+    it, and the targets' figures for that hop move together.
+  - Each target still probes its shared hops itself, taking turns: once every 10 rounds, or once every N rounds when
+    N targets (more than 10) share a hop, so the hop gets about one such check a round in all. A route change there
+    that only one target sees shows on that target within about one round per target sharing the hop (about a
+    minute with 25 targets at the default 2.5 s); that target then stops sharing from that hop on. Until then its
+    numbers at those hops are the shared router's.
+  - A hop's Details say "Probed: once for the N targets…" when its probe is shared. ICMP only; turn it off per target
+    in Settings → Probing → **Probe shared hops once**.
 - A latency *step* that appears at one hop and stays in every hop after it is where the delay comes in.
 - **Where the trouble is waits for the evidence.** A loss figure is a count of lost probes, and one lost in three is
   "33%". So the Map's verdict says nothing until every hop that answers has 20 probes ("Where the trouble is shows
@@ -476,6 +491,9 @@ object in the config changes that: `"recording": {"enabled": false}` turns it of
 `summary_days`, `event_days` and `max_mb` set how much is kept, as in Settings → Recording. What it leaves out
 follows the window's **Settings → Recording**, read from the history file itself, so the two agree.
 
+Targets in one config share probes of the hops they have in common, as in the window; `"share_hops": false` in
+`defaults` or a target turns it off. The window and a runner on the same PC don't share with each other.
+
 A target whose name doesn't resolve at start, the normal case for a task that runs at boot before DNS is up, is
 **restarted automatically**, the delay backing off from 30 s to 5 minutes while it keeps failing. Restarts are
 logged and shown in the status lines.
@@ -631,6 +649,7 @@ rights and no packet-capture driver**. The TTL is set per probe through `IP_OPTI
 drops the packet answers with `IP_TTL_EXPIRED_TRANSIT` and its own address: that's the whole trick.
 
 Each round probes every hop at once on a small thread pool, so a round takes about one timeout rather than the sum.
+Targets in one window share one probe a round for the hops they have in common (`sharedhops.py`).
 Statistics are kept per TTL in a ring buffer; the window reads immutable snapshots every 700 ms and redraws a
 graph only when its data changed. Every round is a full traceroute, so a hop whose responding address changes is a
 reroute, and a path that grows or shrinks is seen within a round. MOS is a simplified ITU-T G.107 E-model from the
