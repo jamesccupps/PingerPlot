@@ -14,6 +14,28 @@ the history file and the window, and the rest of this list comes from that.
 
 ### Added
 
+- **Copy report**, first in the ⋯ menu: the selected target as plain text for
+  a ticket to your ISP. When it was taken and what the numbers cover, the hop
+  table, whether the destination answers, and where the trouble is, as the
+  Map says it.
+- **Webhook formats**: ntfy, Slack, Microsoft Teams and Discord as well as
+  generic JSON, a **Send test** button that says whether it was delivered, and
+  an optional "still alerting" reminder every so many minutes. Teams gets an
+  Adaptive Card, which the newer Workflows webhooks need; it hasn't been tried
+  against a real Teams.
+- **When this computer loses its network** (sleep, a Wi-Fi drop), each target
+  logs one "network is down" warning and holds its alerts until the path
+  answers again, instead of reporting loss and alerting on every target.
+  Those rounds are kept in the probe log but not in the statistics or the
+  history.
+- **Median and 95th percentile** for every hop, in the Hops table, the CSV
+  export (as two new columns at the end of each row) and headless reports.
+- **A target that doesn't answer pings offers TCP port 443** instead, in one
+  click.
+- **A label for a target** ("Front office router"), set in Edit settings and
+  shown on its card above the address.
+- **Alerting targets move to the top** of the target list until they clear
+  (Settings → App, on by default).
 - **Start all, and a Stop all that can be undone.** Nothing started targets
   together, so a slip onto Stop all with 25 targets meant 25 Starts, one card
   menu at a time. Start all, beside Stop all above the target list and in the
@@ -40,6 +62,20 @@ the history file and the window, and the rest of this list comes from that.
   another day shows its day in Events.
 
 ### Fixed
+
+- **History called the last router "the destination" for a host that never
+  answered.** Its loss and latency were reported as the destination's, and
+  the first trace's one-probe rows (out to hop 30, 100% lost) showed as extra
+  hops. A hop is the destination now only where the target's own address
+  answered; otherwise the page says "last hop that answers".
+- **Clear history in the window fed the headless runner's measurements to a
+  new target** when both ran on one PC: the new target reused the cleared
+  run's number. Runs in progress now survive a Clear, from either program.
+- **Each router's jitter in History is its own.** At a hop that takes turns
+  between two routers, each showed the difference between the two.
+- **A clock that jumped far ahead made the hourly clean-up delete the
+  history**, all of it for a jump of a year. The clean-up by age now waits
+  until the clock agrees with the time that has really passed.
 
 - **The loss alert cleared itself during a long outage.** After 600 lost
   probes in a row (25 to 30 minutes at the defaults) PingerPlot logged
@@ -259,6 +295,28 @@ the history file and the window, and the rest of this list comes from that.
 
 ### Changed
 
+- **A new target starts monitoring much sooner when hops don't answer**: the
+  first trace probes eight hops at a time. A target that filters pings took
+  20 to 30 seconds to start, up to 90 in TCP mode.
+- **The History page keeps your place.** Its tables update in place every 30
+  seconds instead of being rebuilt, so the selection, scroll position and
+  collapsed hops stay; a slow load is never thrown away by the next one; it
+  stops refreshing while PingerPlot is in the tray; and it says when it's
+  loading. Routes for a long range where the path flips back and forth load
+  in a fraction of a second, where 30 days took 9.
+- **The headless runner keeps history as long as the window's Settings say**,
+  for anything its own config's `recording` object doesn't set. Each used to
+  apply its own, so a runner with no `recording` deleted probes the window was
+  set to keep for 90 days.
+- **The size limit trims the oldest of whichever kind takes the most room**,
+  and says so: once a session in Events, and in Settings → Recording, which
+  now shows how far back probes and summaries really go. Probes went first
+  until none were left (at 25 targets, a hundredth of a day of them after
+  three weeks, while summaries filled the space).
+- **The same words in every table**: Address, Hostname and Location, as in the
+  Hops table, in History, hop Details and the Map's list. Edit settings says a
+  restart starts the live view over while History keeps what was recorded, and
+  changing only a target's label no longer restarts it.
 - **An alert clears once the path has stayed healthy**, not at the first good
   window: two alert windows' worth of rounds on the good side (at most 60).
   Until then the banner shows the live value marked "(recovering)". A path

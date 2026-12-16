@@ -16,8 +16,6 @@ routers are and whose, the map's "where the trouble is") are done; see the [CHAN
 
 - **History in the headless runner's reports**: the History page's routes and per-place verdict from the command
   line, for a scheduled check.
-- **Webhook formats**: ntfy (title, priority, tags), Slack/Teams, or the current generic JSON; a *Send test* button;
-  an optional "still alerting" reminder.
 - **Service checks in final-hop mode**: BACnet ReadProperty (UDP 47808), DNS query time and HTTPS time to first
   byte, through the existing probe interface so statistics, alerts and logging work unchanged.
 - **Path MTU discovery**: find the largest packet that gets through unfragmented, to catch MTU black holes on VPN and

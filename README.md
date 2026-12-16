@@ -21,8 +21,8 @@ when the destination degrades, and needs no administrator rights for ICMP.
 
 <sub>Demo mode: simulated paths with documentation addresses.</sub>
 
-- **Every hop, all the time.** Each round is a full traceroute, so every hop gets current, average, best and worst
-  latency, jitter and loss over time, not a single snapshot.
+- **Every hop, all the time.** Each round is a full traceroute, so every hop gets current, average, median, 95th-percentile,
+  best and worst latency, jitter and loss over time, not a single snapshot.
 - **The path over time.** The Timeline draws every hop on one time axis: a latency step shows up as the row where
   the bars get tall, and stays tall for every hop after it.
 - **Alerts that mean something.** Sustained loss, latency or a poor MOS at the *destination*, over a window you
@@ -137,7 +137,8 @@ CI starts the app on Ubuntu on every push: the window's self-test, a probe of lo
    cut down to the host, in lower case. Text that can't be a host, and an IPv6 address (PingerPlot probes over
    IPv4 only), are refused in red under the box, with the reason. A name already in the list selects its card.
 2. Click a card to see that target: its status and MOS, then four views.
-   - **Hops**: the table (address, hostname, location, network, loss, sent, last, average, best, worst, jitter),
+   - **Hops**: the table (address, hostname, location, network, loss, sent, last, average, median, 95th
+     percentile, best, worst, jitter),
      rows amber or red on loss or high latency, over a latency graph whose axis gives the clock time at each end.
      Click a row to graph that hop; until you do, it follows the destination. Right-click a hop (or select it and
      press Return) for **Details…**: where it is by its name and by the IP database (each says which), whose
@@ -160,7 +161,12 @@ CI starts the app on Ubuntu on every push: the window's self-test, a probe of lo
      with its date. Ctrl+C, or **Copy** in its right-click menu, copies the selected events, a line each: date and
      time, type and text, separated by tabs. An event from another day shows its day in the Time column.
 3. **Pause**, **Stop** and **Edit settings** are at the top right. Editing a target's settings restarts it with
-   them.
+   them, its live view starting over (what it recorded stays in History); changing only its label doesn't.
+   **Label** in Edit settings gives a target a name of your own ("Front office router"), shown on its card above
+   the address. The address is still what's probed and what History lists.
+4. A target whose destination doesn't answer pings offers to check it with **TCP port 443** instead, in one
+   click (Destination only: the trace of each hop needs ICMP, or administrator rights for TCP). **Not now** hides
+   the offer until PingerPlot closes.
 
 - **⋯** on a card, or a right-click, has *Edit settings…*, *Show history*, *Pause*/*Resume*, *Stop*/*Start* and
   *Remove…*, which asks first: the target's own settings are forgotten, and what it recorded stays in History.
@@ -174,10 +180,11 @@ CI starts the app on Ubuntu on every push: the window's self-test, a probe of lo
   in Events, Ctrl+C copies the selected events and the Menu key or Shift+F10 opens the Copy menu. Ctrl+1 to
   Ctrl+4 open Hops, Timeline, Map and Events, and Ctrl+, opens Settings.
 - **Settings** holds the defaults for new targets (probing, alerts, logging and webhooks) and the app's own
-  options: theme, resuming your targets at start, Start with Windows, the notification area, notifications and
-  updates. The mouse wheel scrolls the page there; it never changes a number box or drop-down.
-- **⋯** at the top right: export the hop table as CSV, save a session, open one, compare with a saved one, check
-  for updates, report a problem.
+  options: theme, resuming your targets at start, Start with Windows, the notification area, notifications,
+  alerting targets first in the list (on unless you turn it off) and updates. The mouse wheel scrolls the page there; it never changes a number box or drop-down.
+- **⋯** at the top right: **Copy report** (the selected target as text for a ticket to your ISP: when, what the
+  numbers cover, the hop table, whether the destination answers and where the trouble is), export the hop table
+  as CSV, save a session, open one, compare with a saved one, check for updates, report a problem.
 - The tray icon is gray when nothing is monitored and gets a red badge while a target is alerting. Click it to open
   the window; right-click for *Start all*, *Stop all*, *Start with Windows* and *Quit*.
 
@@ -232,15 +239,31 @@ Alerts judge the destination only, the one hop whose numbers aren't muddied by r
 only once it has answered, so a target that simply blocks ICMP never false-alarms. Such a target's card shows a
 gray ring and "No reply from the destination", and the line under its name gives the last hop that does answer:
 that hop's numbers are a router's, not the target's. (TCP with **Destination only** usually can check a target
-that ignores pings.) If it starts answering later, PingerPlot notices and says so in Events. The window counts only probes
+that ignores pings, and the target offers it.) If it starts answering later, PingerPlot notices and says so in Events. The window counts only probes
 since the destination took its current hop number: after a reroute, a hop's history can belong to a router that
 held that TTL in the meantime, and its rate-limited "TTL exceeded" replies aren't the destination's loss. The hop
 table still shows per-TTL statistics across responders, as `mtr` does.
 
-**Webhook** (**Settings → Logging and webhooks**): an `https://` or `http://` address gets a JSON POST when an alert
-raises or clears: `app`, `event` (`alert` or `clear`), `target`, `target_ip`, `text` and `time`, and for an alert
-`where`, the places on the path worst first, each `{place, hops, delay_added_ms, loss_starts_pct}`. A delivery that fails is a warning in Events naming only the host, never the full address
-(Slack, Teams and ntfy put the secret in the path).
+**Webhook** (**Settings → Logging and webhooks**): an `https://` or `http://` address gets a POST when an alert
+raises or clears, in the **Format** you pick:
+
+- **Generic JSON**: `app`, `event` (`alert`, `clear`, `reminder` or `test`), `target`, `target_ip`, `text` and
+  `time`, and for an alert `where`, the places on the path worst first, each
+  `{place, hops, delay_added_ms, loss_starts_pct}`.
+- **ntfy**: the text as the body, with a title, a priority (high for an alert) and tags.
+- **Slack** (`{"text": ...}`), **Discord** (`{"content": ...}`, mentions disabled) and **Microsoft Teams** (an
+  Adaptive Card, which the Workflows webhooks that replaced Teams' Office 365 connectors require; not tried
+  against a real Teams).
+
+**Send test** posts a marked test message and says whether it was delivered. **Remind me while an alert lasts**
+(minutes; 0, the default, is off) re-sends a "still alerting" message to the webhook only. A delivery that fails is
+a warning in Events naming only the host, never the full address (Slack, Teams and ntfy put the secret in the
+path).
+
+**When this computer loses its network** (sleep, a Wi-Fi drop, a cable out), every probe fails here, before it
+reaches the path. Each target then logs one "This computer's network is down" warning and holds its alerts, and
+says when the network is back. Those rounds go to the probe log but not into the statistics or the history, whose
+chart shows a gap there.
 
 ## Probe modes
 
@@ -318,11 +341,15 @@ and which route each target was on, when. It goes into one SQLite database on th
   services answer with a few addresses out of a larger pool, a different few each time, and following each one
   would start the target over every few minutes. Round-robin DNS that only rotates the order isn't a move.
 - **Settings → Recording**: turn it off, choose how long to keep probes (7 days), minute summaries and events (a
-  year), and a size limit (1 GB; past it the oldest probes go first). **What to record** picks which parts are kept.
+  year), and a size limit (1 GB). Past the limit the oldest of whichever kind takes the most room goes first, Events
+  say so once a session, and **Stored in** shows how far back probes and summaries really go. At 25 targets, 1 GB
+  holds about a day and a half of probes: raise it, or record fewer probes, to keep more. **What to record** picks which parts are kept.
   **Open folder** shows the file; **Clear history** empties it. Changes apply at once, to running targets too.
-- **Robust.** Writes happen on their own thread, so probing never waits on the disk. A crash loses about the last
-  second of probes and events, and the summary of the minute in progress (when Windows shuts down or signs you out,
-  the window writes that minute first). A run that a crash or a restart left open ends where its record stops, so
+- **Robust.** Writes happen on their own thread, so probing never waits on the disk. If PingerPlot crashes, it
+  loses about the last second of probes and events (longer during the hourly clean-up of a big file) and the
+  summary of the minute in progress; when Windows shuts down or signs you out, the window writes that minute
+  first. A power cut or a crash of Windows itself can lose the last couple of minutes: the file is only forced to
+  disk every so often, which keeps a busy history from writing to it all the time. A run that a crash or a restart left open ends where its record stops, so
   its route isn't credited with the time after it.
 - **When the file can't be written.** A file that's read-only, locked by another program, or on a full or failing
   disk is left as it is. The target's Events say which, and PingerPlot tries again by itself, after 20 seconds and
@@ -335,8 +362,9 @@ and which route each target was on, when. It goes into one SQLite database on th
 **The History page** (next to Targets) shows what a target did over a span of time: the last hour to the last year,
 stepped back and forth with **Earlier** and **Later**, or opened from a target's right-click menu (**Show history**).
 
-- A chart of the destination's latency and loss, with the route in use drawn as a numbered color band above it
-  and reroutes and alerts marked. A stretch with nothing recorded is a gap in the line. Hovering reads out the
+- A chart of the destination's latency and loss (or, for a destination that never answered, the last hop that
+  does, and it says so), with the route in use drawn as a numbered color band above it and reroutes and alerts
+  marked. A stretch with nothing recorded is a gap in the line. Hovering reads out the
   moment under the pointer.
 - **Routes**: each route taken in the range, how long and what share of the time, and the destination's latency
   and loss while on it, so the bad path stands out.
@@ -447,7 +475,8 @@ warnings such as a probe log it couldn't open or a webhook that wasn't delivered
 
 It records into the same [history](#history) as the window, so the window shows what it measured. A `recording`
 object in the config changes that: `"recording": {"enabled": false}` turns it off, and `probe_days`,
-`summary_days`, `event_days` and `max_mb` set how much is kept, as in Settings → Recording.
+`summary_days`, `event_days` and `max_mb` set how much is kept, as in Settings → Recording. What it leaves out
+follows the window's **Settings → Recording**, read from the history file itself, so the two agree.
 
 A target whose name doesn't resolve at start, the normal case for a task that runs at boot before DNS is up, is
 **restarted automatically**, the delay backing off from 30 s to 5 minutes while it keeps failing. Restarts are

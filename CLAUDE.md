@@ -120,6 +120,17 @@ site-packages enabled; `py -3.12` matches the release build). Linux needs
   (`_search_at`); one that never answered is looked for past the last router (`_first_contact`).
 - **A reply with an address but no round trip is a router's "unreachable"**, not the hop's router: `Hop.record`
   doesn't adopt it, `PingResult.responded` is False for it, and `_note_unreachable` names it in Events.
+- **This PC offline** (`icmp.failed_here`, `NOT_SENT`; for TCP/UDP, which can't tell a local failure from a
+  timeout, the route table via `tcpudp.local_ip_for`): a round where nothing answered and every probe failed here is
+  held: it goes to the probe CSV only, never to samples or the history, and alerts aren't evaluated. The hold ends
+  when anything answers, or after `alert_window` rounds whose probes left the PC unanswered.
+- **First trace** probes `TRACE_WAVE` (8) TTLs at a time and takes results in TTL order, stopping where a
+  one-at-a-time trace would have.
+- **Webhooks**: `WEBHOOK_FORMATS` (json, ntfy, slack, teams as an Adaptive Card, discord) through `send_webhook`;
+  `_send_webhook(url, payload)` stays the generic JSON path that tests fake. Reminders go to the webhook only.
+- **History retention** is published by the window in the file's `meta` table (`retention`); the headless runner
+  follows it for keys its config doesn't set. The size cap trims the kind taking the most room and notes it in meta
+  (`capped_<table>`). Age-based clean-up is held while the wall clock has run more than a day ahead of elapsed time.
 - **`Monitor.auto_retry`** (the window sets it; headless uses `supervise()`) retries a failed start inside the
   worker (`_start_up`), `retrying` holding the reason. **DNS follow** waits for the old address to go quiet or an
   hour out of the answers (`DNS_FOLLOW_AFTER_S`). Beep, events and the webhook happen outside the
