@@ -210,8 +210,10 @@ def test_a_target_waits_for_the_probe_in_flight():
     assert out["value"][0] == hop(rtt=7.0) and mine.calls == 0 and lead.calls == 1
 
 
-def test_a_stopped_leader_releases_its_followers_at_once():
-    broker = SharedHops()
+def test_a_stopped_leader_releases_its_followers_at_once(clock):
+    # On a clock that doesn't move while it happens: Windows' monotonic clock
+    # moves in 15.6 ms steps before Python 3.13 (the release build's 3.12).
+    broker = SharedHops(clock=clock)
     a, b = broker.register(1, 2.5, 1.0), broker.register(1, 2.5, 5.0)
     release, started = threading.Event(), threading.Event()
     lead = Sender(wait=release, started=started)

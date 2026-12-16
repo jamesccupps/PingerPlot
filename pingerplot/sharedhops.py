@@ -203,13 +203,18 @@ class SharedHops:
     def _offer(self, member: Member, key: Hashable, result: icmp.PingResult,
                sent: float, sent_wall: float) -> None:
         """A probe a monitor sent itself becomes the key's latest, unless one
-        is out (others are waiting on it) or a newer one is in."""
+        is out (others are waiting on it) or a later one is in. Sent in the
+        same tick counts as later: before Python 3.13 Windows' monotonic
+        clock moves in 15.6 ms steps, and a follower's own probe after an
+        abandoned one was dropped for having the same time."""
         with self._lock:
             if member not in self._members:
                 return
             self._used.setdefault(key, {})[member] = sent
             entry = self._entries.get(key)
-            if entry is not None and (not entry.done.is_set() or entry.sent >= sent):
+            if entry is not None and not entry.done.is_set():
+                return
+            if entry is not None and entry.result is not None and entry.sent > sent:
                 return
             self._entries[key] = _Entry(member, sent, sent_wall, result)
 
