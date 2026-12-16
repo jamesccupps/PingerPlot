@@ -104,3 +104,59 @@ def test_loss_hovering_at_the_threshold_is_not_an_alert_a_minute():
         sim = Sim(SimPath(5, loss=0.20, seed=seed), final_hop_only=True,
                   alert_loss_pct=20.0, alert_window=20).rounds(1440)
         assert len(sim.events("alert")) <= 8, (seed, len(sim.events("alert")))
+
+
+def test_a_lossy_destination_is_not_reported_as_moving():
+    # The route never changes here. A destination answers any TTL at or past
+    # its distance, so the search past the end "found" it farther away
+    # whenever its own probe had been lost: 28 false "Route lengthened" an
+    # hour at 30% loss, each followed by "shortened".
+    for loss in (0.10, 0.20, 0.30):
+        for seed in (1, 2, 3):
+            sim = Sim(SimPath(5, loss=loss, seed=seed), alert_loss_pct=20.0).rounds(1440)
+            assert set(sim.lengths) == {5}, (loss, seed)
+            assert sim.events("route") == [], (loss, seed, sim.events("route")[:2])
+            assert sim.events("clear", "route changed") == []
+
+
+def test_an_outage_that_ends_is_not_a_route_change():
+    # It comes back between the round's own probe and the search: the search
+    # asks its old distance too, and finds it there.
+    path = SimPath(6)
+    sim = Sim(path).rounds(10)
+    path.down = True
+    sim.rounds(5)
+    real = path.probe
+
+    def back_after_the_round(ttl):          # down for TTL 1..6, back for the search
+        path.down = path.sent[6] % 2 == 0   # the search's probe at 6 is the second one
+        return real(ttl)
+    path.probe = back_after_the_round
+    path.attach(sim.m)
+    sim.rounds(1)
+    path.probe, path.down = real, False
+    path.attach(sim.m)
+    sim.rounds(5)
+    assert set(sim.lengths) == {6} and sim.events("route") == []
+
+
+def test_a_silent_hop_added_before_the_destination_is_found():
+    # The new hop never answers, so there is no router to prove the move:
+    # it takes three searches in a row that agree.
+    path = SimPath(6)
+    sim = Sim(path).rounds(10)
+    path.distance, path.silent = 7, {6}
+    sim.rounds(4)
+    assert sim.route_len == 6, "one or two searches are not enough to say it moved"
+    sim.rounds(1)
+    assert sim.route_len == 7 and sim.events("route", "Route lengthened 6 -> 7")
+    sim.rounds(20)
+    assert set(sim.lengths[-20:]) == {7}
+
+
+def test_a_destination_many_hops_farther_is_found_in_one_search():
+    path = SimPath(6)
+    sim = Sim(path).rounds(10)
+    path.distance = 20                      # used to take a second wave
+    sim.rounds(3)
+    assert sim.route_len == 20

@@ -50,8 +50,13 @@ from .routes import RouteTracker
 from .model import (DEFAULT_HISTORY, Event, Hop, HopView, Sample, hop_from_session, mos,
                     host_name, mos_label, opt_str, plausible_time)
 
-GROW_PROBE_SPAN = 8       # extra TTLs to probe when looking for a longer route
 UNREACHED_BEFORE_GROW = 3  # consecutive dest-miss rounds before probing deeper
+# A destination answers a probe with any TTL at or past its distance, so a
+# reply from farther out does not by itself mean it moved: its own TTL's
+# probe may just have been lost. Without a router answering at the old
+# distance (which settles it), the route is only lengthened after this many
+# searches in a row found the old distance silent and a farther one answering.
+GROW_CONFIRM = 3
 MAX_HOPS_CEILING = 64      # hard cap on max_hops, and so on the probe pool width
 FINAL_HOP_TTL = 255        # TTL used to ping the destination directly
 # An alert clears once its measure has been back on the good side for this
@@ -287,6 +292,7 @@ class Monitor:
         self._active_alerts: Dict[Tuple[int, str], str] = {}
         self._alert_clean: Dict[Tuple[int, str], int] = {}   # clean rounds in a row, while raised
         self._unreached = 0
+        self._grow_votes = 0    # searches in a row that found the destination farther out
 
         self._lock = threading.RLock()
         self._thread: Optional[threading.Thread] = None
@@ -422,6 +428,7 @@ class Monitor:
             self._alert_clean.clear()
             self._event_seq = 0
             self._unreached = 0
+            self._grow_votes = 0
             self.route_len = 0
             self.reached_target = False
             self.target_ip = None
@@ -1029,6 +1036,7 @@ class Monitor:
             self._recorded_route = None
             self.reached_target = False
             self._unreached = 0
+            self._grow_votes = 0
             self.route_len = 0
         self._retire_alerts(keep_ttl=None, reason=f"{self.target_input} moved to {new}")
         if self.final_hop_only:
@@ -1235,6 +1243,7 @@ class Monitor:
 
         if min_reached is not None:
             self._unreached = 0
+            self._grow_votes = 0
             if min_reached < route_len:
                 return self._shrink_route(route_len, min_reached, gen)
             return route_len
@@ -1245,7 +1254,7 @@ class Monitor:
         if self.reached_target:
             self._unreached += 1
             if self._unreached >= UNREACHED_BEFORE_GROW:
-                grown = self._grow_route(route_len, gen)
+                grown = self._grow_route(route_len, gen, self._a_router(results.get(route_len)))
                 if grown:
                     self._unreached = 0
                     return grown
@@ -1255,23 +1264,58 @@ class Monitor:
         with self._lock:
             if gen != self._generation:
                 return old_len
+            # Did a router ever answer between the new end and the old one?
+            # If not, nothing says the destination was ever farther away: a
+            # probe to it was lost while its distance was being found (the
+            # first trace stops at the first TTL that reaches it), and this
+            # is a correction, not a change of route.
+            moved = any(addr != self.target_ip
+                        for hop in self._hops[new_len - 1:old_len - 1] for addr in hop.best_by_addr)
             del self._hops[new_len:]
             self.route_len = new_len
-        self._log_event("route", f"Route shortened {old_len} -> {new_len} hops (destination now closer)")
+        if moved:
+            self._log_event("route", f"Route shortened {old_len} -> {new_len} hops (destination now closer)")
+        else:
+            self._log_event("info", f"The destination is at hop {new_len}, not {old_len}: "
+                                    "a probe to it had been lost while its distance was measured")
         return new_len
 
-    def _grow_route(self, route_len: int, gen: int) -> Optional[int]:
-        """Probe past the current end to find the destination's new distance."""
-        upper = min(self.max_hops, route_len + GROW_PROBE_SPAN)
-        if upper <= route_len:
+    def _a_router(self, r: Optional[icmp.PingResult]) -> bool:
+        """Whether ``r`` is a router's "TTL exceeded". Seen at the TTL where
+        the destination used to answer, it means the destination is certainly
+        farther away now."""
+        return (r is not None and r.status == icmp.IP_TTL_EXPIRED_TRANSIT
+                and bool(r.address) and r.address != self.target_ip)
+
+    def _grow_route(self, route_len: int, gen: int, behind_a_router: bool) -> Optional[int]:
+        """The destination has missed several rounds: see whether it answers
+        from farther away. Returns the new length, or None to stay as we are.
+
+        One wave from the current distance to max_hops (the probe pool is
+        that wide, so it costs one reply timeout). The current distance is
+        asked again in the same wave unless a router already answered there
+        this round: if the destination answers at it, nothing moved and its
+        round probe was lost. That is the usual case on a lossy path, and
+        taking the lowest TTL past the end that reached it (as this did)
+        reported "Route lengthened" and then "shortened" for it, 28 times an
+        hour at 30% loss, each clearing and re-raising the alert and writing
+        a route to the history that never existed."""
+        lo = route_len + 1 if behind_a_router else route_len
+        if route_len >= self.max_hops:
             return None
-        results = self._gather_range(route_len + 1, upper, gen)
+        results = self._gather_range(lo, self.max_hops, gen)
         reached = [ttl for ttl, r in results.items() if r.reached]
-        if not reached and upper < self.max_hops:
-            results.update(self._gather_range(upper + 1, self.max_hops, gen))
-            reached = [ttl for ttl, r in results.items() if r.reached]
-        if not reached:
+        if not reached or min(reached) <= route_len:
+            self._grow_votes = 0
             return None
+        if not (behind_a_router or self._a_router(results.get(route_len))):
+            # Silent at its old distance, answering past it. A hop that never
+            # answers may have been added in front of it, or its reply was
+            # lost again: only a run of these says which.
+            self._grow_votes += 1
+            if self._grow_votes < GROW_CONFIRM:
+                return None
+        self._grow_votes = 0
         new_len = min(reached)
         for ttl in range(route_len + 1, new_len + 1):
             r = results.get(ttl)
