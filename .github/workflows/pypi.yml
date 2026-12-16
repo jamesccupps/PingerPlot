@@ -9,6 +9,11 @@ name: PyPI
 # -signtest tag publishes nothing. PyPI never takes the same version twice: a
 # bad upload is fixed with a new version, like a bad release file.
 #
+# It publishes only once the release workflow has built, signed, tested and
+# attached that tag's Windows downloads. Run side by side, 1.7.1 went to PyPI
+# while its Windows build failed its update test, so PyPI had a version the
+# release page never did (the release-ready job below).
+#
 # PyPI trusts this workflow through Trusted Publishing: the project's settings
 # on pypi.org name this repository, this file and the `pypi` environment, and
 # the publish job signs in with GitHub's OIDC token. There is no PyPI password
@@ -120,8 +125,54 @@ jobs:
           path: dist/
           if-no-files-found: error
 
+  # Waits for "Release binaries" to finish for the same commit and tag, and
+  # fails unless it succeeded. Reads the Actions API with this run's own
+  # read-only token; checks out and installs nothing.
+  release-ready:
+    if: ${{ !contains(github.ref_name, '-signtest') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      actions: read
+    steps:
+      - name: Wait for the release workflow to succeed for this tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          TAG_INPUT: ${{ inputs.tag }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG="${TAG_INPUT:-$REF_NAME}"
+          case "$TAG" in
+            *[!A-Za-z0-9.]*)
+              echo "::error::refusing '$TAG': expected a release tag like v1.6.0"
+              exit 1 ;;
+          esac
+          # The tag's own runs of release.yml, newest first. A run that
+          # hasn't been created yet (both workflows start on the same push)
+          # is waited for, for up to 10 minutes.
+          for i in $(seq 1 170); do
+            state=$(gh api "repos/$REPO/actions/workflows/release.yml/runs?branch=$TAG&event=push&per_page=1" \
+                      --jq '.workflow_runs[0] | if . == null then "none" else "\(.status) \(.conclusion)" end')
+            echo "$(date -u +%H:%M:%S) release workflow for $TAG: $state"
+            case "$state" in
+              "completed success") exit 0 ;;
+              completed*)
+                echo "::error::the release workflow for $TAG didn't succeed ($state): not publishing to PyPI"
+                exit 1 ;;
+              none)
+                if [ "$i" -ge 20 ]; then
+                  echo "::error::no release workflow run for $TAG: not publishing to PyPI"
+                  exit 1
+                fi ;;
+            esac
+            sleep 30
+          done
+          echo "::error::the release workflow for $TAG didn't finish in time"
+          exit 1
+
   publish:
-    needs: build
+    needs: [build, release-ready]
     runs-on: ubuntu-latest
     environment:
       name: pypi

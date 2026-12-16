@@ -747,8 +747,9 @@ def test_the_pypi_token_stays_in_the_publish_job():
     and runs the build tools, happens in a job with no identity."""
     import re
     jobs = _jobs((REPO / ".github" / "workflows" / "pypi.yml").read_text(encoding="utf-8"))
-    assert set(jobs) == {"build", "publish"}
-    assert "id-token" not in jobs["build"] and "environment:" not in jobs["build"]
+    assert set(jobs) == {"build", "release-ready", "publish"}
+    for name in ("build", "release-ready"):
+        assert "id-token" not in jobs[name] and "environment:" not in jobs[name], name
     publish = jobs["publish"]
     assert "id-token: write" in publish and "name: pypi" in publish
     assert "run:" not in publish
@@ -799,3 +800,18 @@ def test_every_build_requirement_is_pinned_and_hashed():
     for r in reqs:
         assert re.match(r"^[A-Za-z0-9_.-]+==[^\s]+ ", r), f"not pinned exactly: {r}"
         assert re.search(r"--hash=sha256:[0-9a-f]{64}", r), f"no hash: {r}"
+
+
+def test_pypi_waits_for_the_release_workflow():
+    """1.7.1 went to PyPI while its Windows build failed: the two workflows
+    ran side by side on the tag. The publish job now needs a job that waits
+    for release.yml's run for that tag and fails unless it succeeded; that
+    job reads the Actions API and nothing else."""
+    import re
+    jobs = _jobs((REPO / ".github" / "workflows" / "pypi.yml").read_text(encoding="utf-8"))
+    assert re.search(r"needs:\s*\[build, release-ready\]", jobs["publish"])
+    ready = jobs["release-ready"]
+    assert "actions: read" in ready and "write" not in ready
+    assert "uses:" not in ready, "checks out and installs nothing"
+    assert "workflows/release.yml/runs" in ready and '"completed success") exit 0' in ready
+    assert "-signtest" in ready
