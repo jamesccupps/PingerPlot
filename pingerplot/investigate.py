@@ -2,8 +2,8 @@
 
 "Which route was slow?", "which router at hop 7 dropped probes on Tuesday?",
 "what did the destination do while we were on the other path?" -- each is a
-query over the per-minute summaries (kept a year by default) plus the route
-segments, answered here as plain data. No Tk: the History page draws what
+query over the per-minute summaries (the hourly ones, for a range of a month
+or more) plus the route segments, answered here as plain data. No Tk: the History page draws what
 these return, the tests check them against hand-made histories, and an
 export writes them out.
 
@@ -125,13 +125,98 @@ _FACTS_LOCK = threading.Lock()
 _FACTS_MAX = 5000
 
 
+# A range this long or longer is read from the hourly roll-up (history's
+# ``hours``) as far as it reaches, and from the minutes after that; its
+# chart's buckets are whole hours. Shorter ranges read the minutes. The
+# History page's load, on a synthetic history (3 targets, then 25, of 15
+# hops), from the minutes and from the hours: a year 37 s and 0.6 s, 30
+# days 2.3 s and 0.05 s, 7 days 0.57 s and 0.02 s. From 25 days on the
+# chart's 600 buckets are an hour or more each anyway, so the hours cost it
+# nothing; a week read from them would be drawn in hours, not 17 minutes,
+# to save half a second.
+HOURS_FROM_S = 25 * 86400.0
+
+
+@dataclass(frozen=True)
+class _Part:
+    """One stretch of a range, and the table it is read from: the minute
+    summaries, or the hourly roll-up (each row an hour of them)."""
+    table: str              # "minutes" or "hours"
+    lo: int                 # its first and last row, in the table's own unit
+    hi: int
+
+    @property
+    def col(self) -> str:
+        return "minute" if self.table == "minutes" else "hour"
+
+    @property
+    def minute(self) -> str:
+        """A row's start in minutes, as SQL (the table aliased m)."""
+        return "m.minute" if self.table == "minutes" else "(m.hour * 60)"
+
+
+def _hourly(since: float, until: float) -> bool:
+    return until - since >= HOURS_FROM_S
+
+
+def _parts(reader: Reader, since: float, until: float) -> List[_Part]:
+    """Where a query over the range reads. A long range: the hourly roll-up
+    as far as it reaches, from the hour the range begins in (up to 59
+    minutes before it), then the minutes not rolled up yet (the last two or
+    three hours: an hour is rolled up once it is two hours old). A shorter
+    range, or a file whose roll-up hasn't begun: the minutes."""
+    lo, hi = int(since // 60), int(until // 60)
+    if _hourly(since, until):
+        mark = reader.hours_until()
+        first = lo // 60
+        if mark is not None and mark > first * 60:
+            parts = [_Part("hours", first, min(mark // 60, hi // 60 + 1) - 1)]
+            if mark <= hi:
+                parts.append(_Part("minutes", mark, hi))
+            return parts
+    return [_Part("minutes", lo, hi)]
+
+
+def _origin(since: float, until: float) -> int:
+    """The minute the first bucket of series() starts at: for a long range
+    the hour, so that each hourly row falls in one bucket."""
+    lo = int(since // 60)
+    return lo // 60 * 60 if _hourly(since, until) else lo
+
+
+def _combined(results: List[list], ops: str) -> List[list]:
+    """The rows one query gave on each part of a range, as one set: rows
+    whose ``k`` columns match are one, their ``+`` columns summed, ``<`` the
+    least and ``>`` the greatest (None standing for none). In key order."""
+    if len(results) == 1:
+        return [list(row) for row in results[0]]
+    keys = [i for i, op in enumerate(ops) if op == "k"]
+    out: Dict[tuple, list] = {}
+    for rows in results:
+        for row in rows:
+            key = tuple(row[i] for i in keys)
+            have = out.get(key)
+            if have is None:
+                out[key] = list(row)
+                continue
+            for i, op in enumerate(ops):
+                a, b = have[i], row[i]
+                if op == "+":
+                    have[i] = a + b
+                elif op in "<>" and b is not None:
+                    have[i] = b if a is None else (min(a, b) if op == "<" else max(a, b))
+    return [out[key] for key in sorted(out)]
+
+
 def _run_facts(reader: Reader, target: str, lo: int, hi: int) -> Dict[int, _Facts]:
     """The facts of each of the target's runs with minutes ``lo``..``hi``.
 
     From the whole run, not the range: a destination that was down for all
     of the range is still the destination, and a router that went quiet is
-    still the last hop."""
+    still the last hop. Read first from the hourly roll-up where it reaches
+    (a year-long run is a year of minutes), then from the minutes."""
     db = reader._conn()
+    mark = reader.hours_until()
     runs = db.execute(
         "SELECT r.id, r.started, r.target_ip IS NOT NULL, a.id FROM runs r "
         "LEFT JOIN addrs a ON a.addr = r.target_ip "
@@ -152,16 +237,27 @@ def _run_facts(reader: Reader, target: str, lo: int, hi: int) -> Dict[int, _Fact
             # The last minute read is read again: it may have had rows added
             # since. All read before any is taken in: a query stopped halfway
             # (the page asked for something else) must leave nothing half-read.
-            for ttl, dest, answered, last in db.execute(
-                    "SELECT ttl, max(addr = ?), max(recv > 0 OR addr = ?), max(minute) FROM minutes "
-                    "WHERE run = ? AND minute >= ? GROUP BY ttl",
-                    (target_addr, target_addr, run,
-                     facts.through if facts.through is not None else -1)).fetchall():
+            hourly = facts.through is None and mark is not None
+            got = []
+            if hourly:
+                got += db.execute(
+                    "SELECT ttl, max(addr = ?), max(recv > 0 OR addr = ?), NULL FROM hours "
+                    "WHERE run = ? AND hour < ? GROUP BY ttl",
+                    (target_addr, target_addr, run, mark // 60)).fetchall()
+            got += db.execute(
+                "SELECT ttl, max(addr = ?), max(recv > 0 OR addr = ?), max(minute) FROM minutes "
+                "WHERE run = ? AND minute >= ? GROUP BY ttl",
+                (target_addr, target_addr, run,
+                 mark if hourly else facts.through if facts.through is not None else -1)).fetchall()
+            for ttl, dest, answered, last in got:
                 if dest and facts.dest is not None:
                     facts.dest.add(ttl)
                 if answered:
                     facts.deepest = max(facts.deepest, ttl)
-                facts.through = last if facts.through is None else max(facts.through, last)
+                if last is not None:
+                    facts.through = last if facts.through is None else max(facts.through, last)
+            if hourly and facts.through is None:
+                facts.through = mark - 1     # what the next read starts from: past the hours
             out[run] = facts
     return out
 
@@ -182,17 +278,19 @@ def _facts_cte(facts: Dict[int, _Facts]) -> Tuple[str, list]:
 
 
 def bucket_minutes(since: float, until: float, buckets: int = 600) -> int:
-    """How many minutes each point of series() stands for."""
-    lo, hi = int(since // 60), int(until // 60)
-    return max(1, math.ceil((hi - lo + 1) / max(1, buckets)))
+    """How many minutes each point of series() stands for: a long range's
+    in whole hours, as it is read from the hourly roll-up."""
+    width = max(1, math.ceil((int(until // 60) - _origin(since, until) + 1) / max(1, buckets)))
+    return 60 * math.ceil(width / 60) if _hourly(since, until) else width
 
 
 def _end_series(reader: Reader, target: str, since: float, until: float,
                 buckets: int) -> Tuple[bool, List[Point], Tuple[int, ...], bool]:
-    """The far end of the path, minute by minute: in each run's minute, the
-    deepest hop probed, short of the hops past where anything ever answered
-    (the first trace's one probe at each TTL out to the limit). That hop is
-    the destination when the target's own address answered there.
+    """The far end of the path, minute by minute (hour by hour, read from the
+    hourly roll-up): in each run's minute, the deepest hop probed, short of
+    the hops past where anything ever answered (the first trace's one probe
+    at each TTL out to the limit). That hop is the destination when the
+    target's own address answered there.
 
     Returns (destination, points, (first hop, last hop), anything recorded).
     The destination's minutes when it has any in the range: the last hop's
@@ -204,26 +302,35 @@ def _end_series(reader: Reader, target: str, since: float, until: float,
     facts = _run_facts(reader, target, lo, hi)
     if not facts:
         return False, [], (), False
-    width = bucket_minutes(since, until, buckets)
+    width, origin = bucket_minutes(since, until, buckets), _origin(since, until)
     cte, args = _facts_cte(facts)
-    sql = (f"{cte}, e AS (SELECT m.run, m.minute, max(m.ttl) AS ttl FROM f "
-           f"JOIN minutes m ON m.run = f.run AND m.minute BETWEEN ? AND ? "
-           f"WHERE m.ttl <= f.deepest GROUP BY m.run, m.minute), "
-           f"k AS (SELECT e.run, e.minute, e.ttl, (f.anyend OR EXISTS(SELECT 1 FROM d "
-           f"WHERE d.run = e.run AND d.ttl = e.ttl)) AS dest FROM e JOIN f ON f.run = e.run) "
-           f"SELECT k.dest, (m.minute - ?) / ? AS b, sum(m.sent), sum(m.recv), sum(m.rtt_sum), "
-           f"min(m.rtt_min), max(m.rtt_max), sum(m.jit_sum), sum(m.jit_n), min(k.ttl), max(k.ttl) "
-           f"FROM k JOIN minutes m ON m.run = k.run AND m.minute = k.minute AND m.ttl = k.ttl "
-           f"GROUP BY k.dest, b ORDER BY k.dest, b")
-    rows = db.execute(sql, args + [lo, hi, lo, width]).fetchall()
+    parts = _parts(reader, since, until)
+    results = []
+    for p in parts:
+        t, c = p.table, p.col
+        sql = (f"{cte}, e AS (SELECT m.run, m.{c} AS at, max(m.ttl) AS ttl FROM f "
+               f"JOIN {t} m ON m.run = f.run AND m.{c} BETWEEN ? AND ? "
+               f"WHERE m.ttl <= f.deepest GROUP BY m.run, m.{c}), "
+               f"k AS (SELECT e.run, e.at, e.ttl, (f.anyend OR EXISTS(SELECT 1 FROM d "
+               f"WHERE d.run = e.run AND d.ttl = e.ttl)) AS dest FROM e JOIN f ON f.run = e.run) "
+               f"SELECT k.dest, ({p.minute} - ?) / ? AS b, sum(m.sent), sum(m.recv), sum(m.rtt_sum), "
+               f"min(m.rtt_min), max(m.rtt_max), sum(m.jit_sum), sum(m.jit_n), min(k.ttl), max(k.ttl) "
+               # The range again: left to k, the join took every row of each
+               # run (all of a year-long run's minutes, for a few hours' tail).
+               f"FROM k JOIN {t} m ON m.run = k.run AND m.{c} = k.at AND m.ttl = k.ttl "
+               f"AND m.{c} BETWEEN ? AND ? "
+               f"GROUP BY k.dest, b ORDER BY k.dest, b")
+        results.append(db.execute(sql, args + [p.lo, p.hi, origin, width, p.lo, p.hi]).fetchall())
+    rows = _combined(results, "kk+++<>++<>")
     if not rows:
         marks = ",".join("?" * len(facts))
-        recorded = db.execute(f"SELECT 1 FROM minutes WHERE run IN ({marks}) AND minute BETWEEN ? AND ? "
-                              f"LIMIT 1", [*facts, lo, hi]).fetchone() is not None
+        recorded = any(db.execute(f"SELECT 1 FROM {p.table} WHERE run IN ({marks}) "
+                                  f"AND {p.col} BETWEEN ? AND ? LIMIT 1",
+                                  [*facts, p.lo, p.hi]).fetchone() is not None for p in parts)
         return False, [], (), recorded
     dest = any(row[0] for row in rows)
     rows = [row for row in rows if bool(row[0]) == dest]
-    points = [_point((lo + b * width) * 60.0, *rest[:7]) for _d, b, *rest in rows]
+    points = [_point((origin + b * width) * 60.0, *rest[:7]) for _d, b, *rest in rows]
     first, last = min(row[-2] for row in rows), max(row[-1] for row in rows)
     return dest, points, (first,) if first == last else (first, last), True
 
@@ -249,14 +356,15 @@ def series(reader: Reader, target: str, since: float, until: float,
         return []
     if ttl is None:
         return _end_series(reader, target, since, until, buckets)[1]
-    lo, hi = int(since // 60), int(until // 60)
-    width = bucket_minutes(since, until, buckets)
-    sql = ("SELECT (m.minute - ?) / ? AS b, sum(m.sent), sum(m.recv), sum(m.rtt_sum), "
-           "min(m.rtt_min), max(m.rtt_max), sum(m.jit_sum), sum(m.jit_n) "
-           "FROM minutes m JOIN runs r ON r.id = m.run "
-           "WHERE r.target = ? AND m.minute BETWEEN ? AND ? AND m.ttl = ? GROUP BY b ORDER BY b")
-    return [_point((lo + b * width) * 60.0, *rest)
-            for b, *rest in db.execute(sql, (lo, width, target, lo, hi, ttl))]
+    width, origin = bucket_minutes(since, until, buckets), _origin(since, until)
+    results = []
+    for p in _parts(reader, since, until):
+        sql = (f"SELECT ({p.minute} - ?) / ? AS b, sum(m.sent), sum(m.recv), sum(m.rtt_sum), "
+               f"min(m.rtt_min), max(m.rtt_max), sum(m.jit_sum), sum(m.jit_n) "
+               f"FROM {p.table} m JOIN runs r ON r.id = m.run "
+               f"WHERE r.target = ? AND m.{p.col} BETWEEN ? AND ? AND m.ttl = ? GROUP BY b ORDER BY b")
+        results.append(db.execute(sql, (origin, width, target, p.lo, p.hi, ttl)).fetchall())
+    return [_point((origin + b * width) * 60.0, *rest) for b, *rest in _combined(results, "k+++<>++")]
 
 
 def hops(reader: Reader, target: str, since: float, until: float,
@@ -273,26 +381,29 @@ def hops(reader: Reader, target: str, since: float, until: float,
     if db is None:
         return []
     lo, hi = int(since // 60), int(until // 60)
+    results = []
     if trim:
         facts = _run_facts(reader, target, lo, hi)
         if not facts:
             return []
         cte, args = _facts_cte(facts)
-        rows = db.execute(
-            f"{cte} SELECT m.ttl, a.addr, sum(m.sent), sum(m.recv), sum(m.rtt_sum), min(m.rtt_min), "
-            f"max(m.rtt_max), sum(m.jit_sum), sum(m.jit_n), max(a.name) FROM f "
-            f"JOIN minutes m ON m.run = f.run AND m.minute BETWEEN ? AND ? "
-            f"JOIN addrs a ON a.id = m.addr WHERE m.ttl <= f.deepest "
-            f"GROUP BY m.ttl, a.addr ORDER BY m.ttl", args + [lo, hi]).fetchall()
+        for p in _parts(reader, since, until):
+            results.append(db.execute(
+                f"{cte} SELECT m.ttl, a.addr, sum(m.sent), sum(m.recv), sum(m.rtt_sum), "
+                f"min(m.rtt_min), max(m.rtt_max), sum(m.jit_sum), sum(m.jit_n), max(a.name) FROM f "
+                f"JOIN {p.table} m ON m.run = f.run AND m.{p.col} BETWEEN ? AND ? "
+                f"JOIN addrs a ON a.id = m.addr WHERE m.ttl <= f.deepest "
+                f"GROUP BY m.ttl, a.addr ORDER BY m.ttl", args + [p.lo, p.hi]).fetchall())
     else:
-        rows = db.execute(
-            "SELECT m.ttl, a.addr, sum(m.sent), sum(m.recv), sum(m.rtt_sum), min(m.rtt_min), "
-            "max(m.rtt_max), sum(m.jit_sum), sum(m.jit_n), max(a.name) FROM minutes m "
-            "JOIN runs r ON r.id = m.run JOIN addrs a ON a.id = m.addr "
-            "WHERE r.target = ? AND m.minute BETWEEN ? AND ? GROUP BY m.ttl, a.addr ORDER BY m.ttl",
-            (target, lo, hi)).fetchall()
+        for p in _parts(reader, since, until):
+            results.append(db.execute(
+                f"SELECT m.ttl, a.addr, sum(m.sent), sum(m.recv), sum(m.rtt_sum), min(m.rtt_min), "
+                f"max(m.rtt_max), sum(m.jit_sum), sum(m.jit_n), max(a.name) FROM {p.table} m "
+                f"JOIN runs r ON r.id = m.run JOIN addrs a ON a.id = m.addr "
+                f"WHERE r.target = ? AND m.{p.col} BETWEEN ? AND ? "
+                f"GROUP BY m.ttl, a.addr ORDER BY m.ttl", (target, p.lo, p.hi)).fetchall())
     out: Dict[int, HopRow] = {}
-    for ttl, addr, sent, recv, rtt_sum, rmin, rmax, jsum, jn, name in rows:
+    for ttl, addr, sent, recv, rtt_sum, rmin, rmax, jsum, jn, name in _combined(results, "kk+++<>++>"):
         hop = out.setdefault(ttl, HopRow(ttl, 0, 0))
         hop.sent += sent
         hop.recv += recv
@@ -490,8 +601,9 @@ def routes(reader: Reader, target: str, since: float, until: float,
         by_rank = list(rows.values())
         active: list = []
         nxt = 0
+        half = bucket_minutes(since, until, 10 ** 6) * 30.0     # a minute's, or a long range's hour's
         for p in series(reader, target, since, until, buckets=10 ** 6):
-            mid = p.t + 30
+            mid = p.t + half
             while nxt < len(spans) and spans[nxt][0] <= mid:
                 active.append(spans[nxt])
                 nxt += 1

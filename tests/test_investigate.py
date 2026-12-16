@@ -288,6 +288,106 @@ def test_a_slow_target_still_counts_as_recording(tmp_path):
         rec.close()
 
 
+# --- long ranges, from the hourly roll-up (F9) -------------------------------------
+
+DAY = 86400.0
+H_START = (int(T0 // 3600) + 1) * 3600.0          # an hour's start
+MONTH_MINUTES = 30 * 1440 + 120                    # 30 days and two hours
+
+
+@pytest.fixture
+def month(tmp_path):
+    """30 days and two hours of one target, a minute row each a minute: hop
+    1 R1a at 1 ms, hop 2 the destination at 10 ms with one probe in 12
+    lost and a 500 ms worst once an hour; route 1 for the first 15 days,
+    route 2 after. Rolled up into hours as the clean-up does: all but the
+    last two hours."""
+    import sqlite3
+    Recorder(tmp_path).start().close()
+    m0, end = int(H_START // 60), H_START + MONTH_MINUTES * 60
+    db = sqlite3.connect(tmp_path / "history.sqlite3", isolation_level=None)
+    db.execute("BEGIN")
+    db.execute("INSERT INTO runs(id, target, target_ip, mode, options, started, ended, program) "
+               "VALUES(1, 't', ?, 'icmp', '{}', ?, ?, 'gui')", (DEST, H_START, end))
+    db.executemany("INSERT INTO addrs(id, addr) VALUES(?, ?)", [(1, R1a), (2, DEST)])
+    for rid, hop in ((1, R2), (2, R3)):
+        db.execute("INSERT INTO routes(id, target, dest, hops, first) VALUES(?, 't', ?, ?, ?)",
+                   (rid, DEST, f'[["{hop}"], ["{DEST}"]]', H_START))
+    db.execute("INSERT INTO segments(run, route, start, end) VALUES(1, 1, ?, ?)",
+               (H_START, H_START + 15 * DAY))
+    db.execute("INSERT INTO segments(run, route, start, end) VALUES(1, 2, ?, ?)",
+               (H_START + 15 * DAY, end))
+    db.executemany("INSERT INTO minutes VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                   (row for m in range(m0, m0 + MONTH_MINUTES)
+                    for row in ((1, m, 1, 1, 12, 12, 12.0, 1.0, 1.0, 0.0, 11),
+                                (1, m, 2, 2, 12, 11, 110.0, 9.0, 500.0 if m % 60 == 30 else 11.0,
+                                 11.0, 10))))
+    db.execute("COMMIT")
+    now = end + 60
+    rec = Recorder(tmp_path, clock=lambda: now)
+    rec._roll_hours = 24 * 40
+    rec._roll_up(db, now)
+    db.close()
+    investigate._FACTS.clear()
+    reader = Reader(tmp_path)
+    assert reader.hours_until() == m0 + 30 * 1440, "all but the last two hours"
+    yield reader, now
+    reader.close()
+
+
+def _readings(reader, since, until):
+    pts = investigate.series(reader, "t", since, until)
+    end = investigate.path_end(reader, "t", since, until)
+    rows = investigate.hops(reader, "t", since, until, trim=True)
+    return ((sum(p.sent for p in pts), sum(p.recv for p in pts), min(p.rtt_min for p in pts),
+             max(p.rtt_max for p in pts)),
+            (end.destination, end.point.sent, end.point.recv, end.point.avg, end.point.rtt_max),
+            [(h.ttl, h.sent, h.recv,
+              [(r.addr, r.avg, r.rtt_min, r.rtt_max, r.jitter) for r in h.routers]) for h in rows])
+
+
+def test_a_long_range_reads_the_same_from_the_hours_as_from_the_minutes(month, monkeypatch):
+    reader, now = month
+    since, until = H_START, H_START + MONTH_MINUTES * 60 - 1
+    hourly = _readings(reader, since, until)
+    monkeypatch.setattr(investigate, "HOURS_FROM_S", float("inf"))
+    investigate._FACTS.clear()
+    assert _readings(reader, since, until) == hourly
+    assert hourly[0] == (12 * MONTH_MINUTES, 11 * MONTH_MINUTES, 9.0, 500.0)
+
+
+def test_a_long_range_still_reads_what_only_the_hours_have(month):
+    """The size limit deletes the oldest minutes first; a month's range is
+    whole from the hours, and the last two hours from the minutes."""
+    import sqlite3
+    reader, now = month
+    db = sqlite3.connect(reader.path, isolation_level=None)
+    db.execute("DELETE FROM minutes WHERE minute < ?", (reader.hours_until(),))
+    db.close()
+    investigate._FACTS.clear()
+    (sent, recv, best, worst), end, rows = _readings(reader, H_START, now)
+    assert (sent, recv, best, worst) == (12 * MONTH_MINUTES, 11 * MONTH_MINUTES, 9.0, 500.0)
+    assert end[:3] == (True, 12 * MONTH_MINUTES, 11 * MONTH_MINUTES), \
+        "the destination, known from the hours"
+    assert [r[0] for r in rows] == [1, 2]
+    first, second = investigate.routes(reader, "t", H_START, now, now=now)
+    assert first.dest_sent + second.dest_sent == 12 * MONTH_MINUTES
+    assert first.dest_sent == 12 * 15 * 1440, "each hour to the route in use at its middle"
+    # A short range reads the minutes, and there are none before the last two hours
+    # (its first 3-minute bucket may start before them).
+    assert investigate.series(reader, "t", now - DAY, now)[0].t >= now - 2 * 3600 - 60 - 180
+
+
+def test_a_long_ranges_points_are_whole_hours(month):
+    reader, now = month
+    since = now - 30 * DAY
+    width = investigate.bucket_minutes(since, now)
+    pts = investigate.series(reader, "t", since, now)
+    assert width == 120 and len(pts) <= 600
+    assert all(p.t % 3600 == 0 for p in pts)
+    assert investigate.bucket_minutes(now - 7 * DAY, now) == 17, "a week: the minutes, as before"
+
+
 # --- when nothing was monitoring (F9) ---------------------------------------------
 
 def test_the_time_between_runs_is_not_monitored(tmp_path):
@@ -561,15 +661,18 @@ def test_a_run_with_no_address_recorded_ends_at_its_destination_as_before(tmp_pa
 # --- a path that flips between two routes (2026-12 review, B5) -------------------
 
 def test_routes_of_a_month_of_flipping_take_one_pass(tmp_path):
-    """30 days of a path flipping between two routes every 5 minutes: each
-    minute was tested against every span, 9.5 s for this range."""
+    """24 days of a path flipping between two routes every 5 minutes: each
+    minute was tested against every span, 9.5 s for 30 days. (A range of
+    HOURS_FROM_S or more is read an hour at a time: each hour goes to the
+    route in use at its middle, and a 5-minute flip can't be told apart.)"""
     import sqlite3
     import time
     rec = Recorder(tmp_path)
     rec.start()
     rec.close()
     db = sqlite3.connect(tmp_path / "history.sqlite3", isolation_level=None)
-    days, flip = 30, 300
+    days, flip = 24, 300
+    assert days * 86400 < investigate.HOURS_FROM_S
     t0 = T0
     m0 = int(t0 // 60)
     db.execute("BEGIN")
