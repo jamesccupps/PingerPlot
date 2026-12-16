@@ -10,8 +10,11 @@ and other non-global addresses never are.
 Answers are kept on disk (``lookups.json`` in the settings folder) and asked
 again after 30 days, so a router is looked up about once a month, however
 long you monitor. The free service's limits aren't well published, so the
-resolver also stops itself at 500 lookups a day and, told it's asking too
-often (HTTP 429), waits an hour.
+resolver also stops itself at 500 requests a day that the service replied to
+and, told it's asking too often (HTTP 429), waits an hour. A request that got
+no reply (offline, the service blocked) doesn't use up the day; instead,
+after a few in a row with nothing usable back, everything waits a minute,
+then two, up to an hour, until an answer comes.
 """
 
 from __future__ import annotations
@@ -35,8 +38,9 @@ _MIN_INTERVAL = 0.8   # seconds between requests (be polite to the free API)
 _MAX_BODY = 64 * 1024  # a location object is ~300 bytes; anything near this is wrong
 _RETRY_S = 60.0       # after a failed lookup, wait this long before asking again
 _KEEP_S = 30 * 86400  # an answer is asked again after this long
-_DAILY_CAP = 500      # lookups a day at most, whatever is being monitored
+_DAILY_CAP = 500      # requests a day the service replied to, whatever is being monitored
 _BACKOFF_429_S = 3600.0
+_FRUITLESS_LIMIT = 5  # failed lookups in a row before everything waits (_RETRY_S, doubling)
 _SAVE_EVERY_S = 10.0
 _MAX_KEPT = 20_000    # entries in the file; the oldest go first
 CACHE_NAME = "lookups.json"
@@ -45,7 +49,12 @@ CACHE_NAME = "lookups.json"
 class LookupFailed(Exception):
     """The service could not be asked (offline, timeout, DNS, HTTP error, a
     captive portal's HTML). Says nothing about the address, so it is retried
-    rather than remembered as "no location"."""
+    rather than remembered as "no location". ``replied``: an HTTP reply came
+    back, whatever it said; only those count toward the day's allowance."""
+
+    def __init__(self, message: str = "", replied: bool = False) -> None:
+        super().__init__(message)
+        self.replied = replied
 
 
 class RateLimited(LookupFailed):
@@ -135,9 +144,11 @@ class GeoResolver:
         self._looked_up: dict[str, float] = {}       # ip -> when it was answered (epoch)
         self._dirty = False
         self._last_save = 0.0
-        self._paused_until = 0.0                     # monotonic; after a 429
+        self._paused_until = 0.0                     # monotonic; after a 429, or failures in a row
         self._day = ""
-        self._today = 0
+        self._today = 0                              # requests today that got an HTTP reply
+        self._answered = 0                           # ...and told us about the address
+        self._fruitless = 0                          # failed lookups in a row
         self.paused = ""                             # why lookups are paused, if they are
         if self._cache_path is not None:
             self._load()
@@ -234,18 +245,41 @@ class GeoResolver:
             return len(self.cache)
 
     def _held(self) -> bool:
-        """Whether lookups must wait: after a 429, or with today's allowance
-        used up. Says why in ``paused``."""
+        """Whether lookups must wait: after a 429 or failures in a row, or
+        with today's allowance used up. Says why in ``paused``."""
         if time.monotonic() < self._paused_until:
             return True
         day = time.strftime("%Y-%m-%d", time.localtime(self._clock()))
         if day != self._day:
-            self._day, self._today = day, 0
+            self._day, self._today, self._answered = day, 0, 0
         if self._today >= _DAILY_CAP:
-            self.paused = f"{_DAILY_CAP} lookups today; the rest wait until tomorrow"
+            # Not "500 lookups" unless there were: behind a filter that
+            # answers every request with its own page, none of them was.
+            self.paused = (f"{_DAILY_CAP} lookups today; the rest wait until tomorrow"
+                           if self._answered >= self._today else
+                           f"asked {self._today} times today ({self._answered} answered); "
+                           f"the rest wait until tomorrow")
             return True
         self.paused = ""
         return False
+
+    def _count(self, answered: bool) -> None:
+        """One request the service (or something in between) replied to."""
+        with self._lock:
+            self._today += 1
+            self._answered += answered
+
+    def _fruitless_again(self, why: str) -> None:
+        """A lookup that brought nothing usable back. A few in a row and
+        it's the service or the network, not the address: uncounted, a
+        blocked service would be asked about every router every minute for
+        as long as PingerPlot runs, so everything waits, longer each time."""
+        self._fruitless += 1
+        over = self._fruitless - _FRUITLESS_LIMIT
+        if over >= 0:
+            wait = min(_BACKOFF_429_S, _RETRY_S * 2 ** min(over, 16))
+            self._paused_until = time.monotonic() + wait
+            self.paused = f"{why}; trying again in {max(1, round(wait / 60))} min"
 
     def _worker(self) -> None:
         while not self._stop.is_set():
@@ -258,41 +292,48 @@ class GeoResolver:
                 if self._dirty and time.monotonic() - self._last_save > _SAVE_EVERY_S:
                     self.save()
                 continue
-            self._today += 1
             self._process(ip)
             if self._dirty and time.monotonic() - self._last_save > _SAVE_EVERY_S:
                 self.save()
             self._stop.wait(_MIN_INTERVAL)
 
     def _process(self, ip: str) -> None:
+        answered = True
         try:
             info = self._lookup(ip)
         except RateLimited:
             # Everything waits, and this address goes back in the queue.
+            self._count(answered=False)
             self._paused_until = time.monotonic() + _BACKOFF_429_S
             self.paused = "the lookup service asked us to slow down; trying again in an hour"
             with self._lock:
                 self.failures += 1
             self._q.put(ip)
             return
-        except LookupFailed:
+        except LookupFailed as exc:
             # Not an answer about this address. Caching it as "no location"
             # left every hop looked up while offline blank until restart, with
             # the failure counter still at 0. Count it, and let a later redraw
             # ask again once the back-off has passed.
+            if exc.replied:
+                self._count(answered=False)
             with self._lock:
                 self.failures += 1
                 self._seen.discard(ip)
                 self._retry_at[ip] = time.monotonic() + _RETRY_S
+            self._fruitless_again("the lookup service gave an error" if exc.replied
+                                  else "can't reach the lookup service")
             return
         except Exception:
             # This thread is started once and never restarted, so anything
             # that escapes _lookup ends geolocation for the rest of the
             # session -- silently, because nothing is watching it. One
             # malformed reply from a third party must not cost the feature.
-            info = None
+            info, answered = None, False
             with self._lock:
                 self.failures += 1
+        self._count(answered)
+        self._fruitless = 0
         with self._lock:
             self.cache[ip] = info
             self._looked_up[ip] = self._clock()
@@ -310,16 +351,20 @@ class GeoResolver:
                 # a download. urlopen's timeout applies to socket inactivity
                 # rather than total transfer, so a slow-drip large body would
                 # otherwise be read in full and then handed to json.loads.
-                data = json.loads(resp.read(_MAX_BODY).decode("utf-8", "replace"))
+                body = resp.read(_MAX_BODY)
         except urllib.error.HTTPError as exc:
             if exc.code == 429:
-                raise RateLimited(str(exc)) from exc
-            raise LookupFailed(str(exc)) from exc
+                raise RateLimited(str(exc), replied=True) from exc
+            raise LookupFailed(str(exc), replied=True) from exc
         except (OSError, ValueError) as exc:
-            # OSError covers URLError, other HTTP errors and timeouts;
-            # ValueError is a body that is not JSON at all, e.g. a captive
-            # portal's login page.
+            # No reply: URLError (offline, DNS, refused) and timeouts are
+            # OSErrors; ValueError is an address that isn't one.
             raise LookupFailed(str(exc)) from exc
+        try:
+            data = json.loads(body.decode("utf-8", "replace"))
+        except ValueError as exc:
+            # A body that is not JSON at all, e.g. a captive portal's login page.
+            raise LookupFailed(str(exc), replied=True) from exc
         # json.loads returns whatever the body held: a captive portal, a proxy
         # error page or a CDN interstitial can all be valid JSON that is not an
         # object. Only an object has the fields below.

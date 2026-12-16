@@ -126,6 +126,97 @@ def test_the_daily_cap(monkeypatch):
     assert not r._held()
 
 
+def _offline(monkeypatch):
+    calls = []
+
+    def down(req, timeout=0):
+        calls.append(req.full_url)
+        raise urllib.error.URLError("getaddrinfo failed")
+    monkeypatch.setattr(geoip.urllib.request, "urlopen", down)
+    return calls
+
+
+def _http_error(monkeypatch, code):
+    def refused(req, timeout=0):
+        raise urllib.error.HTTPError(req.full_url, code, "no", {}, None)
+    monkeypatch.setattr(geoip.urllib.request, "urlopen", refused)
+
+
+def test_requests_that_get_no_reply_dont_use_up_the_day(monkeypatch):
+    """Offline, or the service blocked: every attempt counted toward the 500
+    a day, so after half an hour lookups stopped until tomorrow."""
+    calls = _offline(monkeypatch)
+    monkeypatch.setattr(geoip, "_is_public", lambda ip: True)       # nothing is sent: urlopen is faked
+    monkeypatch.setattr(geoip, "_DAILY_CAP", 10)
+    monkeypatch.setattr(geoip, "_MIN_INTERVAL", 0.0)
+    monkeypatch.setattr(geoip, "_FRUITLESS_LIMIT", 10 ** 6, raising=False)   # its back-off: tested below
+    r = GeoResolver()
+    for i in range(30):
+        r.request(f"203.0.113.{i + 1}")
+    r.start()
+    try:
+        deadline = time.monotonic() + 10
+        while len(calls) < 30 and not r.paused and time.monotonic() < deadline:
+            time.sleep(0.01)
+    finally:
+        r.stop()
+    assert len(calls) == 30, f"stopped after {len(calls)}: {r.paused!r}"
+    assert r._today == 0 and r.failures == 30 and not r._held()
+
+
+def test_a_request_the_service_replied_to_counts_whatever_it_said(monkeypatch):
+    r = GeoResolver()
+    _http_error(monkeypatch, 503)
+    r._process(PUBLIC)
+    assert (r._today, r._answered) == (1, 0)
+    _reply(monkeypatch, {"success": True, "latitude": 1, "longitude": 2})
+    r._process(PUBLIC)
+    assert (r._today, r._answered) == (2, 1)
+
+
+def test_the_daily_pause_says_how_many_were_answered():
+    r = GeoResolver()
+    r._held()                                       # today begins
+    r._today = r._answered = geoip._DAILY_CAP
+    assert r._held() and r.paused == "500 lookups today; the rest wait until tomorrow"
+    r._answered = 0                                 # a filter answered every one with its own page
+    assert r._held() and r.paused == "asked 500 times today (0 answered); the rest wait until tomorrow"
+    assert "lookups today" not in r.paused
+
+
+def test_failures_in_a_row_make_everything_wait_longer_each_time(monkeypatch):
+    """Not counted toward the day, a service that can't be reached would be
+    asked about every router every minute, for good."""
+    _offline(monkeypatch)
+    r = GeoResolver()
+    for _ in range(geoip._FRUITLESS_LIMIT - 1):
+        r._process(PUBLIC)
+    assert not r._held(), "a few failures are the address's, or a blip"
+    r._process(PUBLIC)
+    assert r._held() and r.paused == "can't reach the lookup service; trying again in 1 min"
+    assert 50 < r._paused_until - time.monotonic() <= 60
+    r._process(PUBLIC)                              # still down when the minute is up
+    assert r.paused.endswith("trying again in 2 min")
+    for _ in range(20):
+        r._process(PUBLIC)
+    assert r.paused.endswith("trying again in 60 min") and r._paused_until - time.monotonic() <= 3600
+    assert r._today == 0
+
+    _reply(monkeypatch, {"success": True, "latitude": 1, "longitude": 2})
+    r._paused_until = 0.0                           # the wait is over, and the service is back
+    r._process(PUBLIC)
+    assert r.get(PUBLIC) is not None and r._fruitless == 0 and not r._held() and r.paused == ""
+
+
+def test_an_error_page_in_a_row_waits_too_and_says_which(monkeypatch):
+    _http_error(monkeypatch, 403)
+    r = GeoResolver()
+    for _ in range(geoip._FRUITLESS_LIMIT):
+        r._process(PUBLIC)
+    assert r._held() and r.paused == "the lookup service gave an error; trying again in 1 min"
+    assert r._today == geoip._FRUITLESS_LIMIT, "replies count toward the day"
+
+
 def test_nothing_private_is_ever_queued():
     r = GeoResolver()
     for ip in ("10.0.0.1", "100.64.0.1", "192.168.1.1", "172.16.5.4"):
