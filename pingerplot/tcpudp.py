@@ -38,6 +38,7 @@ import sys
 import time
 from typing import Optional
 
+from . import inet
 from .icmp import (
     ERROR_INVALID_NETNAME,
     IP_DEST_HOST_UNREACHABLE,
@@ -225,16 +226,16 @@ def is_admin() -> bool:
 
 def local_ip_for(dest_ip: str) -> str:
     """The source IP the OS would use to reach ``dest_ip`` (for binding the
-    capture socket to the right interface).
+    capture socket to the right interface), of the same IP version.
 
     Raises OSError when the stack has no route there. It used to answer
     "0.0.0.0", and a capture bound to that is bound to no interface, which
     SIO_RCVALL refuses: the target stopped saying it needed Administrator,
     even in a copy already running as one."""
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s = socket.socket(inet.family(dest_ip), socket.SOCK_DGRAM)
     try:
-        s.connect((dest_ip, 9))
-        return s.getsockname()[0]
+        s.connect(inet.sockaddr(dest_ip, 9))
+        return inet.show(s.getsockname()[0])
     finally:
         s.close()
 
@@ -244,22 +245,25 @@ def source_problem(source_ip: str) -> Optional[str]:
 
     Binding a throwaway UDP socket asks the stack the real question -- "is
     this an address I hold?" -- without sending anything, and fails the same
-    way for a malformed string.
+    way for a malformed string. An IPv6 address is asked of an IPv6 socket:
+    an IPv4 one turned every IPv6 address away as malformed.
 
-    The bind succeeds for 0.0.0.0, which is every address rather than one:
-    it pins no interface, and a TCP/UDP capture bound to it is refused (the
-    same wrong "needs Administrator" as having no route), so it is turned
-    away here too.
+    The bind succeeds for 0.0.0.0 and ::, which are every address rather
+    than one: they pin no interface, and a TCP/UDP capture bound to 0.0.0.0
+    is refused (the same wrong "needs Administrator" as having no route),
+    so they are turned away here too.
     """
-    s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    s = None
     try:
-        s.bind((source_ip, 0))
-        if s.getsockname()[0] == "0.0.0.0":
+        s = socket.socket(inet.family(source_ip), socket.SOCK_DGRAM)
+        s.bind(inet.sockaddr(source_ip, 0))
+        if inet.unspecified(s.getsockname()[0]):
             return "it stands for any address, not one"
     except (OSError, OverflowError, TypeError) as exc:
         return str(exc)
     finally:
-        s.close()
+        if s is not None:
+            s.close()
     return None
 
 
@@ -269,7 +273,7 @@ def _bind_source(sock: socket.socket, local_ip: str, strict: bool) -> bool:
     measure a different path than the one asked about. An auto-detected
     address that has gone away is allowed to fall back, as it always has."""
     try:
-        sock.bind((local_ip, 0))
+        sock.bind(inet.sockaddr(local_ip, 0))
     except OSError:
         return not strict
     return True

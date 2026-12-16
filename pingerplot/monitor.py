@@ -46,7 +46,7 @@ try:
 except ImportError:  # pragma: no cover - non-Windows
     winsound = None  # type: ignore[assignment]
 
-from . import __version__, history, icmp, locating, sharedhops, tcpudp, trouble
+from . import __version__, history, icmp, inet, locating, sharedhops, tcpudp, trouble
 from .routes import RouteTracker
 from .model import (DEFAULT_HISTORY, Event, Hop, HopView, Sample, hop_from_session, mos,
                     host_name, mos_label, opt_str, plausible_time)
@@ -1571,7 +1571,7 @@ class Monitor:
         except OSError:
             return                      # no route this instant: the probes will say so
         if now != self._local_ip:
-            if self._local_ip not in ("", "0.0.0.0"):
+            if self._local_ip and not inet.unspecified(self._local_ip):
                 self._log_event("info", f"This computer's address toward {self.target_input} changed "
                                         f"from {self._local_ip} to {now}; probing from {now}")
             self._local_ip = now
