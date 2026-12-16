@@ -72,6 +72,15 @@ class RouteTracker:
             for ttl in [t for t in d if t > route_len]:
                 del d[ttl]
 
+    def settled(self, ttl: int) -> Optional[str]:
+        """The router at ``ttl`` when exactly one is known there and no
+        newcomer is on probation: None for a hop that is silent,
+        load-balanced, or may be moving."""
+        known = self.known.get(ttl)
+        if not known or len(known) != 1 or ttl in self._pending:
+            return None
+        return next(iter(known))
+
     def signature(self, route_len: int) -> List[List[str]]:
         """The route as recorded: each hop's known routers, [] for silent."""
         return [sorted(self.known.get(ttl, ())) for ttl in range(1, route_len + 1)]

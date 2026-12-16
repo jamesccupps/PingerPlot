@@ -28,6 +28,7 @@ from typing import Callable, Dict, Iterable, List, Optional
 
 from pingerplot import icmp
 from pingerplot.monitor import Monitor
+from pingerplot.sharedhops import SharedHops
 
 TARGET = "203.0.113.9"          # TEST-NET-3
 
@@ -172,6 +173,9 @@ class SimNetwork:
             mine = [f"198.51.100.{10 + i * own + j}" for j in range(own)]
             self.paths[f"203.0.113.{10 + i}"] = [router(t) for t in range(1, shared + 1)] + mine
         self.silent: set = set()                    # routers that never answer
+        # This computer's network is down: every probe fails before it
+        # leaves, with this status (None: it's up).
+        self.cut_off: Optional[int] = None
         self.hold: Optional[Callable[[str, int], None]] = None
         self.probes: Counter = Counter()            # by the address the probe reached
         self.sent: Counter = Counter()              # by (target, ttl)
@@ -212,6 +216,8 @@ class SimNetwork:
             self.hold(target, ttl)
         with self._lock:
             self.sent[(target, ttl)] += 1
+            if self.cut_off is not None:
+                return icmp.PingResult(self.cut_off, None, None, False)
             path = self.paths[target]
             if ttl <= len(path):
                 addr = path[ttl - 1]
@@ -254,6 +260,10 @@ class MultiSim:
     (deterministic: one round at a time, in time order) or on real thread
     pools (``threads=True``; drive the rounds from threads yourself).
 
+    The monitors share hops through ``broker`` (by default their own, on the
+    network's clock), as a process's monitors do; ``share_hops=False`` among
+    the options turns that off.
+
     ``phases``: when each target's first round is due, as a fraction of its
     interval; by default seeded random, as monitors started together drift
     apart over a few rounds. ``drift``: each round starts up to this
@@ -265,8 +275,9 @@ class MultiSim:
 
     def __init__(self, net: SimNetwork, targets: Optional[Iterable[str]] = None, *,
                  phases: Optional[Iterable[float]] = None, seed: int = 1, drift: float = 0.1,
-                 threads: bool = False, **options) -> None:
+                 threads: bool = False, broker: Optional[SharedHops] = None, **options) -> None:
         self.net = net
+        self.broker = broker if broker is not None else SharedHops(clock=lambda: net.now)
         names = list(net.targets if targets is None else targets)
         self.rng = rng = random.Random(seed)
         self.drift = drift
@@ -287,6 +298,8 @@ class MultiSim:
                 m._ensure_pools()
             else:
                 m._ping_pool = InlinePool()
+            m.hop_broker = self.broker
+            m._join_sharing(1)              # as start() does
             self.targets.append(SimTarget(m, m._trace(1), net.now + phase * m.interval))
 
     def __getitem__(self, i: int) -> SimTarget:

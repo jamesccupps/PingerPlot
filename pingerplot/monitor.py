@@ -46,7 +46,7 @@ try:
 except ImportError:  # pragma: no cover - non-Windows
     winsound = None  # type: ignore[assignment]
 
-from . import __version__, history, icmp, locating, tcpudp, trouble
+from . import __version__, history, icmp, locating, sharedhops, tcpudp, trouble
 from .routes import RouteTracker
 from .model import (DEFAULT_HISTORY, Event, Hop, HopView, Sample, hop_from_session, mos,
                     host_name, mos_label, opt_str, plausible_time)
@@ -143,7 +143,7 @@ _START_OPTIONS = {
     "alert_latency_ms": "alert_latency_ms", "alert_window": "alert_window",
     "alert_sound": "alert_sound", "alert_mos": "alert_mos",
     "webhook_url": "webhook_url", "webhook_format": "webhook_format",
-    "webhook_remind_min": "webhook_remind_min",
+    "webhook_remind_min": "webhook_remind_min", "share_hops": "share_hops",
 }
 START_OPTION_KEYS = frozenset(_START_OPTIONS)
 
@@ -406,6 +406,23 @@ def _webhook_host(url: str) -> str:
     return host or "(unparseable URL)"
 
 
+class _RoundShare:
+    """One round's hops shared with other targets (Monitor._share_plan)."""
+
+    __slots__ = ("member", "keys", "own", "max_age", "taken")
+
+    def __init__(self, member: sharedhops.Member, keys: Dict[int, tuple], own: bool,
+                 max_age: float) -> None:
+        self.member = member
+        self.keys = keys            # ttl -> the hop's key (sharedhops)
+        self.own = own              # this monitor's self-check round: it probes them all itself
+        self.max_age = max_age
+        # ttl -> when the probe applied was sent, for the hops whose result
+        # came from another target's probe. Written by the probe threads,
+        # one TTL each, read once they're all done.
+        self.taken: Dict[int, float] = {}
+
+
 class Monitor:
     def __init__(self, on_update: Optional[Callable[[], None]] = None,
                  recorder: "Optional[history.Recorder]" = None) -> None:
@@ -440,6 +457,12 @@ class Monitor:
         self.port = 443
         self.dscp = 0               # DiffServ code point (0-63); 0 = best effort
         self.source_ip = ""         # pin the outgoing interface; "" = let the stack pick
+        # Probe a hop other targets share once for all of them (sharedhops;
+        # ICMP only). The broker is the process's; a test gives a monitor its own.
+        self.share_hops = True
+        self.hop_broker = sharedhops.BROKER
+        self._share_member: Optional[sharedhops.Member] = None
+        self._share_keys: Dict[int, tuple] = {}     # the last round's shared hops, for shared_hops()
         self._local_ip = "0.0.0.0"
         self._tos = 0               # derived from dscp; the byte that goes on the wire
         self._payload = icmp.DEFAULT_PAYLOAD
@@ -563,6 +586,7 @@ class Monitor:
         webhook_url: str = "",
         webhook_format: str = "json",
         webhook_remind_min: int = 0,
+        share_hops: bool = True,
     ) -> None:
         self.stop()
         # Every numeric option, before any is used: int(inf) raises
@@ -589,6 +613,7 @@ class Monitor:
         self.dscp = max(0, min(int(dscp), 63))
         self._tos = icmp.dscp_to_tos(self.dscp)
         self.source_ip = text_option(source_ip, "source_ip")
+        self.share_hops = bool(share_hops)
         self._payload = _build_payload(self.packet_size)
         self.timeout_note = ""
         self.needs_admin = False
@@ -658,6 +683,7 @@ class Monitor:
             self.retrying = ""
         self._open_log()
         self._ensure_pools()
+        self._join_sharing(gen)
         self.running = True
         self._thread = threading.Thread(target=self._run, args=(gen,), name="monitor", daemon=True)
         self._thread.start()
@@ -668,9 +694,13 @@ class Monitor:
         mid-round takes up to a reply timeout to wind down, and signalling
         them together makes those waits overlap instead of adding up."""
         self.running = False
+        self._leave_sharing()
 
     def stop(self) -> None:
         self.running = False
+        # First: a probe this monitor is leading for others is abandoned
+        # now, so they probe the hop themselves instead of waiting it out.
+        self._leave_sharing()
         t = self._thread
         if t and t.is_alive() and t is not threading.current_thread():
             t.join(timeout=self.timeout_ms / 1000 + 2)
@@ -685,6 +715,36 @@ class Monitor:
         self._ping_pool = None
         self._ping_workers = 0
         self._dns_pool = None
+
+    def _join_sharing(self, gen: int) -> None:
+        """Take part in probing shared hops once (sharedhops), as run ``gen``,
+        if this run can: ICMP, tracing the route."""
+        self._leave_sharing()
+        if self.share_hops and self.packet_type == "icmp" and not self.final_hop_only:
+            member = self.hop_broker.register(gen, self.interval, self.timeout_ms / 1000)
+            with self._lock:
+                self._share_member = member
+
+    def _leave_sharing(self, gen: Optional[int] = None) -> None:
+        """Stop taking part; with ``gen``, only if that run is the one taking
+        part (a worker ending must not take a newer run out)."""
+        with self._lock:
+            member = self._share_member
+            if member is None or (gen is not None and member.gen != gen):
+                return
+            self._share_member = None
+            self._share_keys = {}
+        self.hop_broker.unregister(member)
+
+    def shared_hops(self) -> Dict[int, int]:
+        """The hops whose probe this target shares with others: TTL -> how
+        many targets that one probe serves, this one included."""
+        with self._lock:
+            member, keys = self._share_member, self._share_keys
+        if member is None:
+            return {}
+        counts = {ttl: self.hop_broker.sharers(key) for ttl, key in keys.items()}
+        return {ttl: n for ttl, n in counts.items() if n > 1}
 
     def pause(self) -> None:
         """Halt probing but keep the worker thread and accumulated history.
@@ -1120,6 +1180,7 @@ class Monitor:
             if gen == self._generation:   # don't clobber a newer run's flag
                 self.running = False
                 self.retrying = ""
+            self._leave_sharing(gen)
             self._end_recording(gen)
             self._notify()
 
@@ -1513,15 +1574,18 @@ class Monitor:
                                         f"from {self._local_ip} to {now}; probing from {now}")
             self._local_ip = now
 
-    def _gather_range(self, lo: int, hi: int,
-                      gen: Optional[int] = None) -> Dict[int, icmp.PingResult]:
+    def _gather_range(self, lo: int, hi: int, gen: Optional[int] = None,
+                      shared: Optional[_RoundShare] = None) -> Dict[int, icmp.PingResult]:
         """Probe TTLs lo..hi. ICMP fans out across the pool (honouring send
         delay); TCP/UDP go through one parallel round on a shared capture socket
         (~one timeout total instead of the sum).
 
         ``gen`` is the caller's run generation, so the submit loop can stop for
         the same reason the rest of the worker does. Optional only because a
-        test may call this directly with no run in progress."""
+        test may call this directly with no run in progress. ``shared``: the
+        round's hops shared with other targets (ICMP only), each got through
+        the broker on its probe thread, so waiting for another target's probe
+        overlaps the rest of the round as a probe does."""
         if self.packet_type != "icmp":
             self._follow_local_ip()
             return tcpudp.probe_path(self.target_ip, range(lo, hi + 1), self.timeout_ms,
@@ -1543,7 +1607,10 @@ class Monitor:
             # somebody later reads as significant.
             if not (self._alive(gen) if gen is not None else self.running):
                 break
-            futures[ttl] = self._ping_pool.submit(self._do_probe, ttl)
+            if shared is not None and ttl in shared.keys:
+                futures[ttl] = self._ping_pool.submit(self._shared_probe, ttl, shared)
+            else:
+                futures[ttl] = self._ping_pool.submit(self._do_probe, ttl)
             if self.send_delay_ms and ttl < hi:
                 time.sleep(self.send_delay_ms / 1000.0)
         for ttl, fut in futures.items():
@@ -1552,6 +1619,46 @@ class Monitor:
             except Exception:
                 results[ttl] = icmp.PingResult(icmp.IP_REQ_TIMED_OUT, None, None, False)
         return results
+
+    def _shared_probe(self, ttl: int, share: _RoundShare) -> icmp.PingResult:
+        """A shared hop's result for this round: another target's probe, or
+        this monitor's own (sharedhops.SharedHops.probe)."""
+        key = share.keys[ttl]
+        router = key[-1][-1]        # a key ends with the routers up to its hop
+        r, sent = self.hop_broker.probe(share.member, key, router, lambda: self._do_probe(ttl),
+                                        max_age=share.max_age, timeout_s=self.timeout_ms / 1000,
+                                        own=share.own)
+        if sent is not None:
+            share.taken[ttl] = sent
+        return r
+
+    def _share_plan(self, route_len: int, gen: int) -> Optional[_RoundShare]:
+        """The hops this round can share with other targets, or None. From
+        hop 1 on, every hop whose router this monitor knows for certain (one
+        router, nothing new on probation there), up to the one before the
+        destination: a silent or load-balanced hop could be different routers
+        for different targets, so it ends the shared part. A hop is keyed by
+        the settings that change what a probe measures (the source address
+        and this computer's address toward the target, the packet's size and
+        DSCP, the reply timeout), its TTL, and the routers up to it."""
+        member = self._share_member
+        if member is None or member.gen != gen:
+            return None
+        base = (self.source_ip, self._local_ip, self.packet_size, self._tos, self.timeout_ms)
+        keys: Dict[int, tuple] = {}
+        path: List[str] = []
+        for ttl in range(1, route_len):
+            address = self._routes.settled(ttl)
+            if address is None or address == self.target_ip:
+                break
+            path.append(address)
+            keys[ttl] = base + (ttl, tuple(path))
+        with self._lock:
+            self._share_keys = keys
+        if not keys:
+            return None
+        own = (self._round + member.slot) % sharedhops.SELF_CHECK_ROUNDS == 0
+        return _RoundShare(member, keys, own, sharedhops.FRESH * self.interval)
 
     def _probe_round(self, route_len: int, gen: int) -> int:
         """One monitoring round across all hops. Returns the (possibly adjusted)
@@ -1566,7 +1673,18 @@ class Monitor:
             self._note_port(r)
             return 1
 
-        results = self._gather_range(1, route_len, gen)
+        share = self._share_plan(route_len, gen)
+        # With nothing to share, the round is the same call it always was.
+        results = (self._gather_range(1, route_len, gen) if share is None
+                   else self._gather_range(1, route_len, gen, share))
+        taken = share.taken if share is not None else {}
+        if taken and any(icmp.failed_here(r) for ttl, r in results.items() if ttl not in taken):
+            # This computer couldn't send a probe of its own: its network may
+            # be going down, and another target's result from a moment ago
+            # would read as the path still answering. Holding the round
+            # (_held) is judged on what this monitor's own probes get.
+            results.update(self._gather_range(min(taken), max(taken), gen))
+            taken = {}
         if self._alive(gen) and self._held(results, sent):
             return route_len
         min_reached: Optional[int] = None
@@ -1576,7 +1694,8 @@ class Monitor:
             r = results.get(ttl)
             if r is None:
                 r = icmp.PingResult(icmp.IP_REQ_TIMED_OUT, None, None, False)
-            self._apply_probe(ttl, r, gen, sent)
+            # Another target's probe is stamped with when it was sent.
+            self._apply_probe(ttl, r, gen, taken.get(ttl, sent))
             if r.reached and min_reached is None:
                 min_reached = ttl
 

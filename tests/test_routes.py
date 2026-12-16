@@ -77,3 +77,17 @@ def test_compatible_routes_share_a_router_at_every_answering_hop():
     assert compatible([[A], []], [[A], [B]])              # a silent hop matches anything
     assert not compatible([[A], [B]], [[A], [C]])
     assert not compatible([[A]], [[A], [B]])              # different length
+
+
+def test_a_hop_is_settled_on_one_router_with_nothing_new_on_probation():
+    """What a monitor may share a hop's probe by (sharedhops): only a hop
+    whose one router it knows."""
+    t = RouteTracker()
+    _feed(t, [{1: A, 2: None, 3: B}])
+    assert [t.settled(ttl) for ttl in (1, 2, 3, 4)] == [A, None, B, None], "silent or never seen: no"
+    _feed(t, [{1: A, 2: None, 3: C}])
+    assert t.settled(3) is None, "a newcomer on probation"
+    _feed(t, [{1: A, 2: None, 3: C}] * 2)
+    assert t.settled(3) == C, "confirmed: the route moved"
+    _feed(t, [{1: D}, {1: A}])
+    assert t.settled(1) is None, "load-balanced"
