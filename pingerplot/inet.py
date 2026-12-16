@@ -12,6 +12,7 @@ from __future__ import annotations
 import ipaddress
 import socket
 import sys
+from typing import Optional
 
 
 def family(ip) -> int:
@@ -98,3 +99,28 @@ def sockaddr(ip: str, port: int = 0) -> tuple:
         return (ip, port)
     return socket.getaddrinfo(ip, port, socket.AF_INET6, socket.SOCK_DGRAM, 0,
                               socket.AI_NUMERICHOST)[0][4]
+
+
+def typed_ipv6(text: str) -> Optional[str]:
+    """An IPv6 address as a person types or pastes one: bare, or in brackets
+    with or without a port ("[2001:db8::1]:443"), written the one way
+    (compressed, lower case) with its zone as typed. One that only carries
+    an IPv4 address (::ffff:192.0.2.1) is that IPv4 address. None when the
+    text isn't one. The Add box and the headless config both read targets
+    with it."""
+    host = text.strip()
+    if host.startswith("["):
+        inside, bracket, rest = host[1:].partition("]")
+        if not bracket or (rest and not (rest[:1] == ":" and rest[1:].isdigit())):
+            return None
+        host = inside
+    base, pct, zone = host.partition("%")
+    try:
+        addr = ipaddress.IPv6Address(base)
+    except ValueError:
+        return None
+    if pct and not zone:
+        return None
+    if addr.ipv4_mapped is not None:
+        return str(addr.ipv4_mapped)
+    return addr.compressed + (f"%{zone}" if zone else "")

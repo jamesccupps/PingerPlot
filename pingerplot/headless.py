@@ -29,7 +29,7 @@ import time
 from pathlib import Path
 from typing import Callable, List, Optional, Tuple
 
-from . import __version__, compare as _compare, errorlog, history, icmp
+from . import __version__, compare as _compare, errorlog, history, icmp, inet
 from .model import csv_safe, mos, mos_label
 from .monitor import Monitor, per_target_log_path
 
@@ -101,6 +101,11 @@ def _target_options(defaults: dict, target_cfg: dict) -> Tuple[str, dict]:
     opts = dict(defaults)
     opts.update(target_cfg)
     target = str(opts.get("target", "")).strip()
+    if ":" in target:
+        # An IPv6 address, read as the Add box reads it: "[2001:db8::1]" or
+        # "[2001:db8::1]:443" is that address, written the one way. Brackets
+        # left on went to the resolver as a name and never resolved.
+        target = inet.typed_ipv6(target) or target
     kwargs = dict(
         interval=float(opts.get("interval", 2.5)),
         timeout_ms=int(opts.get("timeout_ms", 1000)),

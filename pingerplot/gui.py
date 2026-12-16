@@ -12,7 +12,6 @@ from __future__ import annotations
 
 import csv
 import datetime
-import ipaddress
 import json
 import os
 import queue
@@ -27,7 +26,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Dict, List, Optional, Tuple
 
-from . import __version__, appicon, compare as cmpmod, errorlog, geoip, history, icmp, settings
+from . import __version__, appicon, compare as cmpmod, errorlog, geoip, history, icmp, inet, settings
 from . import theme as themes, tkthreads, tray as traymod, updater, winplatform, xdg
 from . import gui_hopinfo, gui_recording, headless, investigate, locating, trouble
 from .gui_charts import (BAD_MS, WARN_MS, Ink, clock, draw_graph, draw_map, draw_timeline, fmt_ms,
@@ -135,34 +134,13 @@ def target_from(text: str) -> Tuple[str, str]:
             host = name
     host = host.strip()
     if ":" in host:
-        return _ipv6_from(host)
+        addr = inet.typed_ipv6(host)
+        return (addr, "") if addr else ("", NOT_A_HOST)
     host = host.lower()
     if (len(host) > 253 or not _HOST.fullmatch(host) or max(map(len, host.split("."))) > 63
             or not any(c.isalnum() for c in host)):
         return "", NOT_A_HOST
     return host, ""
-
-
-def _ipv6_from(host: str) -> Tuple[str, str]:
-    """An IPv6 address out of what target_from found: bare, or in brackets
-    with or without a port, written the one way (compressed, lower case),
-    its zone as typed. One that only carries an IPv4 address
-    (::ffff:192.0.2.1) is that IPv4 address."""
-    if host.startswith("["):
-        inside, bracket, rest = host[1:].partition("]")
-        if not bracket or (rest and not (rest[:1] == ":" and rest[1:].isdigit())):
-            return "", NOT_A_HOST
-        host = inside
-    base, pct, zone = host.partition("%")
-    try:
-        addr = ipaddress.IPv6Address(base)
-    except ValueError:
-        return "", NOT_A_HOST
-    if pct and not zone:
-        return "", NOT_A_HOST
-    if addr.ipv4_mapped is not None:
-        return str(addr.ipv4_mapped), ""
-    return addr.compressed + (f"%{zone}" if zone else ""), ""
 
 
 def _name_some(names: List[str], room: int = 110) -> str:
