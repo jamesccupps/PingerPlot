@@ -21,8 +21,11 @@ Hops are grouped by place (from the router's name or the IP database), so
 "loss starts entering Denver, +31 ms in Chicago" reads straight off the
 result. The two witnesses name one metro differently ("New York" from a
 router's name, "New York City" from the database), so places within
-MERGE_KM of each other are one row, under the first one's name. No Tk: the
-map draws it, the tests check it, a report can print it.
+MERGE_KM of each other are one row, under the first one's name. A router
+with no place (your own, a private or carrier-NAT first hop, one whose name
+says nothing) is a row of its own under its name or address: trouble starts
+there more often than anywhere else. No Tk: the map draws it, the tests
+check it, a report can print it.
 """
 from __future__ import annotations
 
@@ -42,6 +45,7 @@ class PlaceRow:
     delay_added: float = 0.0            # ms added by the links into this place's hops
     loss_starts: float = 0.0            # % of probes lost from here to the destination
     point: Optional[Tuple[float, float]] = None
+    router: bool = False                # a router with no place, standing for itself
 
     @property
     def score(self) -> float:
@@ -75,10 +79,10 @@ Place = Union[None, str, Tuple[str, Optional[Tuple[float, float]]]]
 def rank(hops: Sequence, locate: Callable[[object], Place]) -> List[PlaceRow]:
     """``hops`` in path order, each with ``ttl``, ``loss_pct``, ``avg`` (None
     for a hop that never answered) and whatever ``locate`` needs, which gives
-    a hop's place as text or as ``(text, (lat, lon))``. Returns one row per
-    place, worst first; hops with no place are left out (they still count
-    for the hops around them). With the destination silent, no place gets
-    any loss."""
+    a hop's place as text or as ``(text, (lat, lon))``, or nothing for a
+    router it can't place: that one gets a row to itself, under its
+    ``hostname`` or ``address``. Returns one row per place, worst first.
+    With the destination silent, no place gets any loss."""
     answered = [h for h in hops if h.avg is not None]
     if not answered:
         return []
@@ -90,16 +94,20 @@ def rank(hops: Sequence, locate: Callable[[object], Place]) -> List[PlaceRow]:
     prev_delay = prev_loss = 0.0
     for h in answered:
         place, point = _place(locate(h))
-        if place:
-            row = rows.get(place)
-            if row is None and point is not None:
-                row = next((r for r in rows.values()
-                            if r.point is not None and distance_km(r.point, point) <= MERGE_KM), None)
-            if row is None:
-                row = rows[place] = PlaceRow(place, point=point)
-            row.ttls.append(h.ttl)
-            row.delay_added += delay[h.ttl] - prev_delay
-            row.loss_starts += 0.0 if silent else max(0.0, loss[h.ttl] - prev_loss)
+        unplaced = not place
+        if unplaced:
+            # Not skipped: the hops with no place are the ones nearest you,
+            # and loss starting at your own router read as "nothing stands out".
+            place = getattr(h, "hostname", None) or getattr(h, "address", None) or f"hop {h.ttl}"
+        row = rows.get(place)
+        if row is None and point is not None:
+            row = next((r for r in rows.values()
+                        if r.point is not None and distance_km(r.point, point) <= MERGE_KM), None)
+        if row is None:
+            row = rows[place] = PlaceRow(place, point=point, router=unplaced)
+        row.ttls.append(h.ttl)
+        row.delay_added += delay[h.ttl] - prev_delay
+        row.loss_starts += 0.0 if silent else max(0.0, loss[h.ttl] - prev_loss)
         prev_delay, prev_loss = delay[h.ttl], loss[h.ttl]
     return sorted(rows.values(), key=lambda r: -r.score)
 
@@ -141,6 +149,11 @@ def _place(found: Place) -> Tuple[Optional[str], Optional[Tuple[float, float]]]:
     return found, None
 
 
+def _at(row: PlaceRow) -> str:
+    """How the verdict names a row: in a place, at a router."""
+    return f"{'at' if row.router else 'in'} {row.place}"
+
+
 def verdict(rows: Sequence[PlaceRow], silent: bool = False) -> str:
     """One line for the top of the list, or "" when there's nothing to rank.
     ``silent``: the destination never answered (destination_silent)."""
@@ -152,10 +165,10 @@ def verdict(rows: Sequence[PlaceRow], silent: bool = False) -> str:
     if silent:
         parts.append("the destination doesn't answer, so where loss starts can't be told")
     if lossy.loss_starts >= 1.0:
-        parts.append(f"loss reaching the destination starts in {lossy.place} "
+        parts.append(f"loss reaching the destination starts {_at(lossy)} "
                      f"(hop {lossy.ttls[0]}, {lossy.loss_starts:.0f}%)")
     if slow.delay_added >= 10.0:
-        parts.append(f"the most delay is added in {slow.place} (+{slow.delay_added:.0f} ms)")
+        parts.append(f"the most delay is added {_at(slow)} (+{slow.delay_added:.0f} ms)")
     if not parts:
         return NOTHING
     return parts[0][0].upper() + parts[0][1:] + ("; " + parts[1] if len(parts) > 1 else "") + "."

@@ -71,7 +71,20 @@ def test_a_router_without_a_city_in_its_name_stands_for_itself():
     m = _monitor()
     m._hops[1].hostname = "edge7.example.net"
     verdict, rows = m._where(4)
-    assert "starts in edge7.example.net (hop 2, 25%)" in verdict
+    assert "starts at edge7.example.net (hop 2, 25%)" in verdict
+    m.shutdown()
+
+
+def test_loss_from_a_first_hop_with_no_name_reads_as_it_does_on_the_map():
+    """The alert and the Map's verdict are one sentence: both name a router
+    with no place by its name or address."""
+    m = _monitor()
+    home = m._hops[0] = Hop(1)
+    _record(home, ([3.0] * 3 + [None]) * 5, "192.168.1.1")           # the loss starts at home
+    home.hostname = ""
+    verdict, rows = m._where(4)
+    assert verdict.startswith("Loss reaching the destination starts at 192.168.1.1 (hop 1, 25%)")
+    assert rows[0].place == "192.168.1.1" and rows[0].ttls == [1]
     m.shutdown()
 
 

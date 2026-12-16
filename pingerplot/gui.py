@@ -1728,9 +1728,7 @@ class App:
         if verdict and mine is not None:
             verdict = f"{verdict} {mine.says(total)}"
         self.trouble_label.configure(
-            text=verdict
-            or "Where the trouble is shows once hops have answered "
-                                          "and been placed.")
+            text=verdict or "Where the trouble is shows once hops have answered.")
         for r in rows[:8]:
             hops = ", ".join(str(t) for t in r.ttls)
             tree.insert("", "end", values=(

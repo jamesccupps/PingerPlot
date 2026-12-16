@@ -52,6 +52,19 @@ def test_the_trouble_table_in_the_window(app):
     assert "starts in Chicago, US (hop 3, 6%)" in app.trouble_label.cget("text")
 
 
+def test_the_window_says_when_loss_starts_at_a_router_it_cannot_place(app):
+    """Every hop loses 8% from the first one on, a private address: the
+    table has a row for it and the verdict names it."""
+    views = [V(ttl=1, address="192.168.1.1", hostname="", loss_pct=8.0, avg=2.0),
+             V(ttl=2, address="198.51.100.1", hostname="ae1.cr1.bos1.example.net", loss_pct=8.0, avg=8.0),
+             V(ttl=3, address="203.0.113.9", hostname="svc.example.com", loss_pct=8.0, avg=12.0)]
+    app._fill_trouble(views)
+    rows = [app.trouble_tree.item(i, "values") for i in app.trouble_tree.get_children()]
+    assert rows[0][:2] == ("192.168.1.1", "hop 1") and rows[0][3] == "8%"
+    assert app.trouble_label.cget("text") == ("Loss reaching the destination starts at 192.168.1.1 "
+                                              "(hop 1, 8%).")
+
+
 def test_earlier_routes_come_from_the_history(app):
     now = time.time()
     rec = app.recorder
@@ -158,7 +171,9 @@ def test_the_map_says_when_other_targets_lose_packets_at_the_same_router(app):
     try:
         app._fill_trouble(path("203.0.113.10"))
         text = app.trouble_label.cget("text")
-        assert text.startswith("Loss reaching the destination starts in Boston, US (hop 2, 8%).")
+        # The destination has no place, so its row goes by its address.
+        assert text.startswith("Loss reaching the destination starts in Boston, US (hop 2, 8%); "
+                               "the most delay is added at 203.0.113.10 (+12 ms).")
         assert "The same router (hop 2, 198.51.100.2) is where loss starts for 2 of your 2 targets" in text
     finally:
         for n in ("a.example.com", "b.example.com"):

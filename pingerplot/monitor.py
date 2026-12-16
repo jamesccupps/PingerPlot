@@ -1735,7 +1735,7 @@ class Monitor:
 
         def label(v):
             place = places.from_name(v.hostname)
-            return str(place) if place is not None else (v.hostname or v.address)
+            return str(place) if place is not None else None    # rank names it
 
         rows = trouble.rank(views, label)
         verdict = trouble.verdict(rows, trouble.destination_silent(views))

@@ -68,9 +68,41 @@ def test_delay_never_adds_up_to_more_than_the_destinations():
     assert trouble.verdict(rows) == "The most delay is added in Montreal (+57 ms)."
 
 
-def test_silent_and_unplaced_hops_still_count_for_their_neighbours():
-    rows = _rank([hop(1, "A", 5), hop(2, None, None), hop(3, None, 30), hop(4, "D", 32)])
-    assert {r.place: r.delay_added for r in rows} == {"A": 5, "D": 2}
+def test_a_silent_hop_is_left_out_and_still_counts_for_its_neighbours():
+    rows = _rank([hop(1, "A", 5), hop(2, None, None), hop(3, "C", 30), hop(4, "D", 32)])
+    assert {r.place: r.delay_added for r in rows} == {"A": 5, "C": 25, "D": 2}
+
+
+def _router(ttl, address, avg, loss=0.0, hostname=None, place=None):
+    return H(ttl=ttl, address=address, hostname=hostname, place=place, avg=avg, loss_pct=loss)
+
+
+def test_loss_that_starts_at_a_router_with_no_place_is_said():
+    """The commonest real case: your own router, or the ISP's first hop. Both
+    have private or carrier-NAT addresses, which nothing places, and skipping
+    them made every hop losing 8% read as "Nothing on the path stands out"."""
+    hops = [_router(1, "192.168.1.1", 2.0, 8), _router(2, "100.64.0.1", 8.0, 8),
+            _router(3, "198.51.100.3", 10.0, 8, place="Boston, US"),
+            _router(4, "198.51.100.4", 14.0, 8, place="New York, US"),
+            _router(5, "203.0.113.6", 15.0, 8, place="New York, US")]
+    rows = _rank(hops)
+    first = rows[0]
+    assert (first.place, first.ttls, first.loss_starts, first.router) == ("192.168.1.1", [1], 8, True)
+    assert trouble.verdict(rows) == "Loss reaching the destination starts at 192.168.1.1 (hop 1, 8%)."
+    by = {r.place: r for r in rows}
+    assert by["100.64.0.1"].ttls == [2] and not by["Boston, US"].router
+
+
+def test_a_router_with_no_place_goes_by_its_name_when_it_has_one():
+    rows = _rank([_router(1, "192.168.1.1", 14.0, hostname="gw.lan"),
+                  _router(2, "203.0.113.6", 15.0, place="Boston, US")])
+    assert [(r.place, r.router) for r in rows] == [("gw.lan", True), ("Boston, US", False)]
+    assert trouble.verdict(rows) == "The most delay is added at gw.lan (+14 ms)."
+
+
+def test_an_unplaced_hop_with_no_name_or_address_is_still_a_row():
+    rows = _rank([hop(1, "A", 5), hop(2, None, 30)])
+    assert {r.place: r.delay_added for r in rows} == {"A": 5, "hop 2": 25}
 
 
 def test_one_metro_named_two_ways_is_one_row():
