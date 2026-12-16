@@ -41,6 +41,23 @@ def test_no_loss_is_placed_when_the_destination_never_answers():
                                            "told; the most delay is added in Ashburn (+12 ms).")
 
 
+def test_no_loss_is_placed_when_the_hops_end_at_the_last_router_that_answers():
+    """A destination that never answers isn't in the hop list at all: the
+    engine ends it at the last router that did. That router answers, so the
+    hops alone look reached, and its rate-limited replies (40% unanswered)
+    read as "loss reaching the destination starts in Dallas". The caller
+    knows the destination was never reached."""
+    hops = [hop(1, "Boston", 12), hop(2, "New York", 17), hop(3, "Atlanta", 36), hop(4, "Dallas", 52),
+            hop(5, "Dallas", 54, loss=40)]
+    assert not trouble.destination_silent(hops), "the last hop answers"
+    assert trouble.destination_silent(hops, reached=False)
+    rows = trouble.rank(hops, lambda h: h.place, reached=False)
+    assert all(r.loss_starts == 0 for r in rows)
+    assert trouble.verdict(rows, trouble.destination_silent(hops, reached=False)) == (
+        "The destination doesn't answer, so where loss starts can't be told; "
+        "the most delay is added in Atlanta (+19 ms).")
+
+
 def test_delay_is_credited_to_the_place_it_was_added():
     rows = _rank([hop(1, "Portland", 2), hop(2, "Boston", 9), hop(3, "Chicago", 38),
                   hop(4, "Chicago", 39), hop(5, "Denver", 52)])
@@ -144,6 +161,15 @@ def test_loss_starting_at_one_router_on_several_paths_is_shared():
     assert (s.ttl, s.address, s.targets) == (2, isp, ["a.example.com", "b.example.com"])
     assert s.says(3) == ("The same router (hop 2, 198.51.100.2) is where loss starts for 2 of your 3 "
                          "targets: it's that router or something before it, not the destinations.")
+
+
+def test_a_target_whose_destination_never_answered_shares_no_loss():
+    # Both paths end at the same rate-limiting router; neither destination answers.
+    isp = "198.51.100.2"
+    paths = {"a.example.com": _path((1, "192.0.2.1", 1, 0), (2, isp, 5, 30)),
+             "b.example.com": _path((1, "192.0.2.1", 1, 0), (2, isp, 5, 35))}
+    assert [s.address for s in trouble.shared(paths)] == [isp], "what the hops alone say"
+    assert trouble.shared(paths, silent=["a.example.com", "b.example.com"]) == []
 
 
 def test_one_path_alone_or_rate_limiting_or_delay_isnt_shared():

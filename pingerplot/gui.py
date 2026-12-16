@@ -1709,11 +1709,13 @@ class App:
                            locator=where, past=self._past_route_points(where))
         if caption:
             self.map_header.configure(text=caption)
-        self._fill_trouble(views, where)
+        self._fill_trouble(views, where, self.monitor.reached_target)
 
-    def _fill_trouble(self, views, where: Optional[locating.Locator] = None) -> None:
+    def _fill_trouble(self, views, where: Optional[locating.Locator] = None,
+                      reached: bool = True) -> None:
         """Rank the places on the path: the delay each adds, and where loss
-        that reaches the destination begins."""
+        that reaches the destination begins. ``reached``: whether the
+        destination has answered (the hops end at the last router that did)."""
         tree = self.trouble_tree
         tree.delete(*tree.get_children())
         where = where or self._locator(views=views)
@@ -1721,8 +1723,8 @@ class App:
             w = where.view(v)
             return w.text, w.point
 
-        rows = trouble.rank(views, place)
-        verdict = trouble.verdict(rows, trouble.destination_silent(views))
+        rows = trouble.rank(views, place, reached)
+        verdict = trouble.verdict(rows, trouble.destination_silent(views, reached))
         found, total = self._shared_trouble()
         mine = next((s for s in found if self._active in s.targets), None)
         if verdict and mine is not None:
@@ -1745,7 +1747,9 @@ class App:
         now = time.monotonic()
         if now - self._shared_at >= self.SHARED_EVERY:
             live = {n: m for n, m in self._monitors.items() if n not in self._loaded and m.running}
-            self._shared = (trouble.shared({n: m.snapshot()[0] for n, m in live.items()}), len(live))
+            self._shared = (trouble.shared({n: m.snapshot()[0] for n, m in live.items()},
+                                           [n for n, m in live.items() if not m.reached_target]),
+                            len(live))
             self._shared_at = now
         return self._shared
 

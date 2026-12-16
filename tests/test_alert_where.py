@@ -88,6 +88,15 @@ def test_loss_from_a_first_hop_with_no_name_reads_as_it_does_on_the_map():
     m.shutdown()
 
 
+def test_no_loss_is_claimed_while_the_destination_has_never_answered():
+    m = _monitor()
+    m.reached_target = False        # the hops end at the last router that answers
+    verdict, rows = m._where(4)
+    assert verdict.startswith("The destination doesn't answer, so where loss starts can't be told")
+    assert "Loss reaching" not in verdict and all(r.loss_starts == 0 for r in rows)
+    m.shutdown()
+
+
 def test_a_clear_carries_no_verdict(monkeypatch):
     monkeypatch.setattr("pingerplot.monitor.ALERT_CLEAR_WINDOWS", 0)   # clear at once
     m = _monitor()

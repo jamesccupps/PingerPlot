@@ -1732,13 +1732,14 @@ class Monitor:
         router whose name names no city stands for itself."""
         with self._lock:
             views = [HopView.of(h) for h in self._hops[:route_len]]
+            reached = self.reached_target
 
         def label(v):
             place = places.from_name(v.hostname)
             return str(place) if place is not None else None    # rank names it
 
-        rows = trouble.rank(views, label)
-        verdict = trouble.verdict(rows, trouble.destination_silent(views))
+        rows = trouble.rank(views, label, reached)
+        verdict = trouble.verdict(rows, trouble.destination_silent(views, reached))
         return ("" if verdict == trouble.NOTHING else verdict), rows
 
     def _clear_all_alerts(self) -> None:

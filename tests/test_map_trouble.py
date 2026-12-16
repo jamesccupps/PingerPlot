@@ -147,8 +147,9 @@ def test_the_window_checks_each_target_against_every_live_targets_routers(app):
 class _Running:
     running = True
 
-    def __init__(self, views):
+    def __init__(self, views, reached=True):
         self._views = views
+        self.reached_target = reached
 
     def snapshot(self):
         return self._views, "", None, ""
@@ -179,3 +180,25 @@ def test_the_map_says_when_other_targets_lose_packets_at_the_same_router(app):
         for n in ("a.example.com", "b.example.com"):
             del app._monitors[n]
         app._shared_at = -1e9
+
+
+def test_the_map_claims_no_loss_for_a_destination_that_never_answered(app):
+    """The hops end at the last router that answered, which leaves 40% of its
+    pings unanswered. The monitor knows the destination was never reached."""
+    views = [V(ttl=1, address="198.51.100.1", hostname="ae1.cr1.bos1.example.net", loss_pct=0.0, avg=12.0),
+             V(ttl=2, address="198.51.100.2", hostname="be6.ccr32.dfw01.example.net", loss_pct=40.0, avg=52.0)]
+    app._monitors["quiet.example.com"] = _Running(views, reached=False)
+    app._active, app._shared_at = "quiet.example.com", -1e9
+    app._past_routes["quiet.example.com"] = (time.monotonic(), [])   # no history read behind the test
+    app.detail_nav.select("map")
+    try:
+        app._draw_map()
+        text = app.trouble_label.cget("text")
+        assert text == ("The destination doesn't answer, so where loss starts can't be told; "
+                        "the most delay is added in Dallas, US (+40 ms).")
+        rows = [app.trouble_tree.item(i, "values") for i in app.trouble_tree.get_children()]
+        assert [r[3] for r in rows] == ["", ""], "no loss in the table either"
+    finally:
+        del app._monitors["quiet.example.com"], app._past_routes["quiet.example.com"]
+        app._active, app._shared_at = None, -1e9
+        app.detail_nav.select("hops")

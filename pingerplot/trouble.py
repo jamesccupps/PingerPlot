@@ -15,7 +15,9 @@ the destination.
 
 A destination that never answers (one that drops pings, or a trace that
 never reaches it) has no loss to carry, so none is placed: the last router
-that answers is usually just rate-limiting its replies.
+that answers is usually just rate-limiting its replies. The hops alone
+can't always tell: the engine ends the list at the last router that answered
+when the destination never has, so the caller says whether it was reached.
 
 Hops are grouped by place (from the router's name or the IP database), so
 "loss starts entering Denver, +31 ms in Chicago" reads straight off the
@@ -67,26 +69,29 @@ def carried(values: Sequence[float]) -> List[float]:
 carried_loss = carried
 
 
-def destination_silent(hops: Sequence) -> bool:
-    """Whether the last hop (the destination, or the last one probed) never
-    answered."""
-    return bool(hops) and hops[-1].avg is None
+def destination_silent(hops: Sequence, reached: bool = True) -> bool:
+    """Whether the destination never answered: the last hop has no replies,
+    or the caller says the destination was never ``reached``
+    (Monitor.reached_target), in which case the last hop is only the last
+    router that answers."""
+    return bool(hops) and (not reached or hops[-1].avg is None)
 
 
 Place = Union[None, str, Tuple[str, Optional[Tuple[float, float]]]]
 
 
-def rank(hops: Sequence, locate: Callable[[object], Place]) -> List[PlaceRow]:
+def rank(hops: Sequence, locate: Callable[[object], Place], reached: bool = True) -> List[PlaceRow]:
     """``hops`` in path order, each with ``ttl``, ``loss_pct``, ``avg`` (None
     for a hop that never answered) and whatever ``locate`` needs, which gives
     a hop's place as text or as ``(text, (lat, lon))``, or nothing for a
     router it can't place: that one gets a row to itself, under its
     ``hostname`` or ``address``. Returns one row per place, worst first.
-    With the destination silent, no place gets any loss."""
+    With the destination silent (destination_silent: pass ``reached`` when
+    the hops end at the last router that answers), no place gets any loss."""
     answered = [h for h in hops if h.avg is not None]
     if not answered:
         return []
-    silent = destination_silent(hops)
+    silent = destination_silent(hops, reached)
     ttls = [h.ttl for h in answered]
     loss = dict(zip(ttls, carried([h.loss_pct for h in answered])))
     delay = dict(zip(ttls, carried([max(0.0, h.avg) for h in answered])))
@@ -126,16 +131,17 @@ class Shared:
                 f"before it, not the destinations.")
 
 
-def shared(paths: Dict[str, Sequence]) -> List[Shared]:
+def shared(paths: Dict[str, Sequence], silent: Sequence[str] = ()) -> List[Shared]:
     """Routers where loss that reaches the destination starts on two or more
     of ``paths`` (target -> hops, as for rank), most targets first. When every
     path loses packets from the same router at once, it's that router or
     something before it (often your own side), not the destinations. Loss
     only: several paths picking up delay at one router is usually distance
-    (an ocean), not a fault."""
+    (an ocean), not a fault. ``silent``: the targets whose destination was
+    never reached; no loss is known to reach those."""
     found: Dict[str, Shared] = {}
     for target, hops in paths.items():
-        for row in rank(hops, lambda h: h.address):
+        for row in rank(hops, lambda h: h.address, reached=target not in silent):
             if row.loss_starts >= 1.0:
                 s = found.setdefault(row.place, Shared(row.ttls[0], row.place, []))
                 s.targets.append(target)
