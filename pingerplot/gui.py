@@ -166,6 +166,8 @@ class App:
         self._draw_ver = None                        # what the visible canvas last showed
         self._note_until = 0.0
         self._cards: Dict[str, TargetCard] = {}
+        self._stop_all_took: Dict[str, bool] = {}    # what Stop all stopped: name -> was paused
+        self._all_buttons = None                     # (Start all shown, Stop all shown)
         self._settings = settings.load()             # persisted UI/engine/alert state
         # Everything every target measures goes to one history database.
         self.recorder = history.open_recorder(self._settings, "gui")
@@ -467,8 +469,18 @@ class App:
         caption.pack(side="top", fill="x", pady=(S(16), S(6)))
         self.targets_caption = ttk.Label(caption, text="TARGETS", style="Caps.TLabel")
         self.targets_caption.pack(side="left")
-        ttk.Button(caption, text="Stop all", style="Subtle.TButton", command=self._stop_all).pack(
-            side="right")
+        # Each button is there only while it has something to do, and each
+        # keeps its own place: were Start all to appear where Stop all was, a
+        # double-click on Stop all would stop every target and start it again.
+        both = ttk.Frame(caption)
+        both.pack(side="right")
+        both.columnconfigure((0, 1), uniform="all")
+        self.start_all_btn = ttk.Button(both, text="Start all", style="Subtle.TButton",
+                                        command=self._start_all)
+        self.start_all_btn.grid(row=0, column=0)
+        self.stop_all_btn = ttk.Button(both, text="Stop all", style="Subtle.TButton",
+                                       command=self._stop_all)
+        self.stop_all_btn.grid(row=0, column=1)
 
         self.cards_scroll = ScrollFrame(parent, self.look)
         self.cards_scroll.pack(side="top", fill="both", expand=True)
@@ -765,9 +777,12 @@ class App:
     def _tray_menu(self) -> list:
         """Built on the tray thread: reads state, never touches Tk."""
         M = traymod.MenuItem
-        running = any(m.running for n, m in self._monitors.items() if n not in self._loaded)
+        live = [m for n, m in list(self._monitors.items()) if n not in self._loaded]
         items = [M("Open PingerPlot", lambda: self._post(self._show_window), default=True), M(),
-                 M("Stop all", lambda: self._post(self._stop_all), enabled=running)]
+                 M("Start all", lambda: self._post(self._start_all),
+                   enabled=any(not m.running for m in live)),
+                 M("Stop all", lambda: self._post(self._stop_all),
+                   enabled=any(m.running for m in live))]
         if winplatform.IS_WINDOWS:
             items.append(M("Start with Windows", lambda: self._post(self._tray_toggle_autostart),
                            checked=winplatform.autostart_enabled()))
@@ -887,7 +902,8 @@ class App:
         self._save_job = None
         self._save_settings()
 
-    def _start(self, target: Optional[str] = None, options: Optional[dict] = None) -> None:
+    def _start(self, target: Optional[str] = None, options: Optional[dict] = None,
+               select: bool = True) -> None:
         self._save_soon()
         """Start (or restart) ``target`` -- the Add box by default.
 
@@ -953,7 +969,8 @@ class App:
         self._notify_seq[target] = -1       # a restart numbers its events from 0 again
         if from_box:
             self.target_var.set("")
-        self._activate(target)
+        if select:
+            self._activate(target)
 
     def _activate(self, name: Optional[str]) -> None:
         """Show ``name`` in the detail views, from a clean slate."""
@@ -1004,14 +1021,51 @@ class App:
         # to a reply timeout for a round in flight, and one at a time those
         # waits added up into a frozen window.
         mons = list(self._monitors.values())
+        # What Start all puts back. A second Stop all, with nothing left
+        # running, mustn't forget it.
+        took = {n: bool(m.paused) for n, m in self._monitors.items()
+                if n not in self._loaded and m.running}
+        if took:
+            self._stop_all_took = took
         for mon in mons:
             mon.request_stop()
         for mon in mons:
             mon.stop()
         self._refresh_once()
 
+    def _start_all(self) -> None:
+        """Undo Stop all: start exactly the targets it stopped, each as Start
+        would (its own settings, a fresh live view), the paused ones paused
+        again; targets that were already stopped stay stopped. With nothing
+        of Stop all's left to put back, start every stopped target."""
+        stopped = [n for n, m in self._monitors.items() if n not in self._loaded and not m.running]
+        back = [n for n in stopped if n in self._stop_all_took]
+        names = back or stopped
+        for name in names:
+            mon = self._monitors[name]
+            self._start(name, mon.start_options(), select=False)
+            if self._stop_all_took.get(name):
+                mon.pause()
+        self._stop_all_took = {}
+        if self._active in names:
+            self._activate(self._active)    # its hops and events start over
+        else:
+            self._refresh_once()
+
     def _remove_target(self) -> None:
         self._remove_named(self._active)
+
+    def _ask_remove(self, name: str) -> None:
+        """Remove, after asking: the target's own settings go with it, and a
+        slip of the pointer in the card's menu used to be enough. A saved
+        session's card only closes: the file is still there."""
+        if name not in self._loaded and not messagebox.askyesno(
+                "Remove target",
+                f"Remove {name} from the list?\n\n"
+                "Its own settings are forgotten. What it has recorded stays in History.",
+                parent=self.root):
+            return
+        self._remove_named(name)
 
     def _remove_named(self, name: Optional[str]) -> None:
         self._save_soon()
@@ -1109,7 +1163,7 @@ class App:
             else:
                 m.add_command(label="Start", command=lambda: self._start(name, mon.start_options()))
             m.add_separator()
-        m.add_command(label="Remove" if not loaded else "Close", command=lambda: self._remove_named(name))
+        m.add_command(label="Remove…" if not loaded else "Close", command=lambda: self._ask_remove(name))
         self._popup(m, x, y)
 
     def _on_hop_menu(self, event) -> None:
@@ -1751,6 +1805,12 @@ class App:
             card.update_card(state, name, stats, selected=(name == self._active))
         live = sum(1 for n in self._monitors if n not in self._loaded)
         self.targets_caption.configure(text=f"TARGETS  ·  {live}" if live else "TARGETS")
+        runs = [m.running for n, m in self._monitors.items() if n not in self._loaded]
+        shown = (not all(runs), any(runs))
+        if shown != self._all_buttons:
+            self._all_buttons = shown
+            for button, wanted in zip((self.start_all_btn, self.stop_all_btn), shown):
+                button.grid() if wanted else button.grid_remove()
         if self._monitors:
             self.cards_empty.pack_forget()
         elif not self.cards_empty.winfo_ismapped():
