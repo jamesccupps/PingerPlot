@@ -190,8 +190,18 @@ def pretend_ping(dest_ip, ttl=128, timeout_ms=1000, payload=b"", tos=0, source_i
 def install():
     icmp.ping = pretend_ping
     icmp.is_available = lambda: True
-    real_resolve = socket.gethostbyname
-    socket.gethostbyname = lambda n: NAMES.get(n) or (n if n in PATHS else real_resolve(n))
+    # Targets are resolved with getaddrinfo (both IP versions): the made-up
+    # names answer with their made-up IPv4 address, anything else as before.
+    real_getaddrinfo = socket.getaddrinfo
+
+    def resolve(host, port, family=0, type=0, proto=0, flags=0):
+        ip = NAMES.get(host) or (host if host in PATHS else None)
+        if ip is None:
+            return real_getaddrinfo(host, port, family, type, proto, flags)
+        if family not in (0, socket.AF_INET):
+            raise socket.gaierror(socket.EAI_NONAME, "no address of that version")
+        return [(socket.AF_INET, socket.SOCK_STREAM, socket.IPPROTO_TCP, "", (ip, port or 0))]
+    socket.getaddrinfo = resolve
 
     def reverse(addr):
         if addr in REVERSE:
