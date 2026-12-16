@@ -211,6 +211,16 @@ class Hop:
             return None
         return sum(abs(b - a) for a, b in zip(r, r[1:])) / (len(r) - 1)
 
+    def percentiles(self) -> "tuple[Optional[float], Optional[float]]":
+        """``(median, 95th percentile)`` of the window's round trips. An
+        average hides the shape: a path at 20 ms with one probe in ten at
+        400 ms averages 58 ms, which is neither. From a sorted copy, about
+        30 us for a full window."""
+        rtts = sorted(s.rtt for s in self.samples if s.rtt is not None)
+        if not rtts:
+            return (None, None)
+        return (quantile(rtts, 0.5), quantile(rtts, 0.95))
+
     def compute(self):
         """All window stats in a *single* pass — much cheaper than the
         individual properties above, each of which re-scans the deque. Returns
@@ -247,6 +257,16 @@ class Hop:
         else:
             avg = jitter = None
         return (n, received, loss_pct, current, avg, best, worst, jitter)
+
+
+def quantile(ordered: List[float], q: float) -> float:
+    """The ``q`` quantile of ``ordered`` (sorted, not empty), interpolated
+    between the two nearest ranks: the usual median for q = 0.5, and the
+    same as statistics.quantiles(method="inclusive") and numpy's default."""
+    pos = (len(ordered) - 1) * q
+    lo = int(pos)
+    hi = min(lo + 1, len(ordered) - 1)
+    return ordered[lo] + (ordered[hi] - ordered[lo]) * (pos - lo)
 
 
 def opt_str(value) -> Optional[str]:
@@ -325,10 +345,13 @@ class HopView:
     worst: Optional[float]
     jitter: Optional[float]
     best_here: Optional[float] = None   # the current router's own best (best spans them all)
+    p50: Optional[float] = None         # median round trip over the window
+    p95: Optional[float] = None         # 95th percentile
 
     @classmethod
     def of(cls, hop: Hop) -> "HopView":
         sent, received, loss_pct, current, avg, best, worst, jitter = hop.compute()
+        p50, p95 = hop.percentiles()
         return cls(
             ttl=hop.ttl,
             address=hop.address,
@@ -343,6 +366,8 @@ class HopView:
             worst=worst,
             jitter=jitter,
             best_here=hop.best_by_addr.get(hop.address) if hop.address else None,
+            p50=p50,
+            p95=p95,
         )
 
 

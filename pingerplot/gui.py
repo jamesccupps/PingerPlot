@@ -52,7 +52,9 @@ MAX_EVENT_ROWS = 1000      # the Events view keeps what the monitor keeps
 COLORS: Dict[str, str] = {}
 
 # Only Hostname stretches (and shrinks): the numbers keep their width, so all
-# ten columns fit the detail pane at the window's minimum size.
+# ten columns fit the detail pane at the window's minimum size. Worst and
+# Jitter were 56 px; 50 holds their headings and values, and the 12 px went
+# to Median and 95th.
 COLUMNS = [
     ("ttl", "Hop", 44, "center"),
     ("address", "Address", 118, "w"),
@@ -63,9 +65,11 @@ COLUMNS = [
     ("sent", "Sent", 50, "e"),
     ("cur", "Last", 50, "e"),
     ("avg", "Avg", 50, "e"),
+    ("p50", "Median", 50, "e"),
+    ("p95", "95th", 42, "e"),
     ("best", "Best", 50, "e"),
-    ("worst", "Worst", 56, "e"),
-    ("jitter", "Jitter", 56, "e"),
+    ("worst", "Worst", 50, "e"),
+    ("jitter", "Jitter", 50, "e"),
 ]
 
 # The text columns share whatever width the table has, down to these
@@ -1709,7 +1713,7 @@ class App:
                     w.writerow([line])
                 w.writerow(["hop", "ip", "hostname", "sent", "received", "loss_pct",
                             "current_ms", "avg_ms", "min_ms", "max_ms", "jitter_ms", "status", "mos",
-                            "location", "network"])
+                            "location", "network", "median_ms", "p95_ms"])
                 last_ttl = views[-1].ttl
                 where = self._locator(views=views)
                 for v in views:
@@ -1723,6 +1727,7 @@ class App:
                         f"{m:.2f}" if m is not None else "",
                         csv_safe(where.view(v).text),
                         csv_safe(gui_hopinfo.network(v.address, self.geo)),
+                        _csv_num(v.p50), _csv_num(v.p95),
                     ])
         except OSError as exc:
             messagebox.showerror("Export failed", str(exc))
@@ -2192,7 +2197,8 @@ class App:
             values = (v.ttl, v.address or "*", hostname,
                       where.view(v).text,
                       gui_hopinfo.network(v.address, self.geo), f"{v.loss_pct:.0f}%", v.sent,
-                      _ms(v.current), _ms(v.avg), _ms(v.best), _ms(v.worst), _ms(v.jitter))
+                      _ms(v.current), _ms(v.avg), _ms(v.p50), _ms(v.p95), _ms(v.best), _ms(v.worst),
+                      _ms(v.jitter))
             tag = row_tag(v, is_dest=(v.ttl == last_ttl))
             if self.tree.exists(iid):
                 self.tree.item(iid, values=values, tags=(tag,))

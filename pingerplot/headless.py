@@ -376,6 +376,8 @@ def report_rows(monitor: Monitor) -> List[dict]:
             "sent": v.sent,
             "last": v.current,
             "avg": v.avg,
+            "p50": v.p50,
+            "p95": v.p95,
             "best": v.best,
             "worst": v.worst,
             "jitter": v.jitter,
@@ -411,15 +413,15 @@ def format_report(name: str, monitor: Monitor) -> List[str]:
         f"  {proto}, {monitor.interval:g}s interval, {monitor.timeout_ms}ms timeout"
         f"{'' if monitor.reached_target else '   *** destination never answered ***'}",
         f"  {'Hop':>3}  {'Address':<16} {'Loss':>6} {'Sent':>5} {'Last':>6} "
-        f"{'Avg':>6} {'Best':>6} {'Wrst':>6} {'Jitr':>6}  Hostname",
-        "  " + "-" * 92,
+        f"{'Avg':>6} {'Med':>6} {'95th':>6} {'Best':>6} {'Wrst':>6} {'Jitr':>6}  Hostname",
+        "  " + "-" * 106,
     ]
     for r in rows:
         marker = "*" if r["is_dest"] else " "
         lines.append(
             f" {marker}{r['hop']:>3}  {r['ip']:<16} {r['loss_pct']:>5.1f}% "
-            f"{r['sent']:>5} {_num(r['last'])} {_num(r['avg'])} {_num(r['best'])} "
-            f"{_num(r['worst'])} {_num(r['jitter'])}  {r['hostname']}"
+            f"{r['sent']:>5} {_num(r['last'])} {_num(r['avg'])} {_num(r['p50'])} "
+            f"{_num(r['p95'])} {_num(r['best'])} {_num(r['worst'])} {_num(r['jitter'])}  {r['hostname']}"
         )
     dest = rows[-1] if rows else None
     if dest and dest["mos"] is not None and monitor.reached_target:   # not the last router's
@@ -436,7 +438,7 @@ def write_report_csv(path: str, targets: List[Target]) -> None:
         w = csv.writer(fh)
         w.writerow(["target", "target_ip", "hop", "ip", "hostname", "loss_pct",
                     "sent", "last_ms", "avg_ms", "best_ms", "worst_ms",
-                    "jitter_ms", "mos"])
+                    "jitter_ms", "mos", "median_ms", "p95_ms"])
         for t in targets:
             for r in report_rows(t.monitor):
                 w.writerow([
@@ -446,6 +448,9 @@ def write_report_csv(path: str, targets: List[Target]) -> None:
                     *[("" if r[k] is None else f"{r[k]:.1f}")
                       for k in ("last", "avg", "best", "worst", "jitter")],
                     "" if r["mos"] is None else f"{r['mos']:.2f}",
+                    # After mos, not beside avg: a script reading the
+                    # columns by position keeps working.
+                    *[("" if r[k] is None else f"{r[k]:.1f}") for k in ("p50", "p95")],
                 ])
 
 
