@@ -230,6 +230,7 @@ class SimTarget:
         self.m = m
         self.route_len = route_len
         self.next_at = next_at
+        self.order = 0.0                # breaks a tie with another target due at the same time
         self.lengths: List[int] = []
 
     def round(self, now: float) -> None:
@@ -258,7 +259,9 @@ class MultiSim:
     apart over a few rounds. ``drift``: each round starts up to this
     fraction of the interval late (seeded): a real round lasts as long as
     its slowest reply, so monitors never stay in step. Without it the same
-    few targets would always find a rate-limited router's tokens there."""
+    few targets would always find a rate-limited router's tokens there.
+    Targets due at the same moment go in a random (seeded) order each time,
+    as threads racing do."""
 
     def __init__(self, net: SimNetwork, targets: Optional[Iterable[str]] = None, *,
                  phases: Optional[Iterable[float]] = None, seed: int = 1, drift: float = 0.1,
@@ -295,13 +298,14 @@ class MultiSim:
         skips them."""
         end = self.net.now + seconds
         while True:
-            t = min(self.targets, key=lambda s: s.next_at)
+            t = min(self.targets, key=lambda s: (s.next_at, s.order))
             if t.next_at >= end:
                 break
             self.net.now = t.next_at
             if not t.m.paused:
                 t.round(self.net.now)
             t.next_at += t.m.interval * (1.0 + self.drift * self.rng.random())
+            t.order = self.rng.random()
         self.net.now = end
         return self
 
