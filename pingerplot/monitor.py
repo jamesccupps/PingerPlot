@@ -1272,6 +1272,18 @@ class Monitor:
                     self._search_at = self._unreached + 1     # it answered from farther out: ask again
                 else:
                     self._search_at = self._unreached + min(self._unreached, SEARCH_GAP_MAX)
+        else:
+            # It has never answered: down since before we started, or it
+            # ignores pings. The rounds only go as far as the last router
+            # that answered the first trace, so without this a target that
+            # was down at the start was never seen to come back.
+            self._unreached += 1
+            if self._unreached >= self._search_at:
+                found = self._first_contact(route_len, gen)
+                if found:
+                    self._found()
+                    return found
+                self._search_at = self._unreached + min(self._unreached, SEARCH_GAP_MAX)
         return route_len
 
     def _found(self) -> None:
@@ -1339,6 +1351,35 @@ class Monitor:
                 return None
         self._grow_votes = 0
         new_len = min(reached)
+        if not self._extend(route_len, new_len, results, gen):
+            return None
+        self._log_event("route", f"Route lengthened {route_len} -> {new_len} hops (destination now farther)")
+        return new_len
+
+    def _first_contact(self, route_len: int, gen: int) -> Optional[int]:
+        """Look past the last router that answers for a destination that has
+        never answered. Returns the route's length if it does now."""
+        if route_len >= self.max_hops:
+            return None
+        results = self._gather_range(route_len + 1, self.max_hops, gen)
+        reached = [ttl for ttl, r in results.items() if r.reached]
+        if not reached:
+            return None
+        if min(reached) > route_len + 1:
+            # It answers every TTL from its distance on, and a reply from a
+            # nearer one may have been lost in that wave: ask those again, so
+            # the length isn't put too far out and corrected a round later.
+            results.update(self._gather_range(route_len + 1, min(reached) - 1, gen))
+            reached = [ttl for ttl, r in results.items() if r.reached]
+        new_len = min(reached)
+        if not self._extend(route_len, new_len, results, gen):
+            return None
+        self._log_event("info", f"{self.target_input} is answering now, at hop {new_len}")
+        return new_len
+
+    def _extend(self, route_len: int, new_len: int, results: Dict[int, icmp.PingResult], gen: int) -> bool:
+        """Record a search's replies for the hops it added, and take the new
+        length. False if the run was superseded meanwhile."""
         for ttl in range(route_len + 1, new_len + 1):
             r = results.get(ttl)
             if r is None:
@@ -1346,11 +1387,10 @@ class Monitor:
             self._apply_probe(ttl, r, gen)
         with self._lock:
             if gen != self._generation:
-                return None
+                return False
             del self._hops[new_len:]
             self.route_len = new_len
-        self._log_event("route", f"Route lengthened {route_len} -> {new_len} hops (destination now farther)")
-        return new_len
+        return True
 
     # --- alerts ------------------------------------------------------------
     def _evaluate_alerts(self, route_len: int) -> None:

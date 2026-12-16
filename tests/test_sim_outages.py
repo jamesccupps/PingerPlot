@@ -1,6 +1,6 @@
 """The engine on a simulated path: what it reports when a destination gets
 lossy, goes down, comes back, or really does move. See sim_network.py."""
-from sim_network import TARGET, Sim, SimPath, router
+from sim_network import TARGET, Sim, SimPath, router, timeout
 
 
 def test_a_steady_path_reports_nothing():
@@ -186,3 +186,52 @@ def test_a_destination_that_comes_back_farther_away_is_found_within_the_gap():
     path.down, path.distance = False, 8     # back, behind three more routers
     sim.rounds(3)                           # a router answers at TTL 5: search now
     assert sim.route_len == 8, sim.events()[-3:]
+
+
+def test_a_target_that_was_down_at_the_start_is_seen_to_come_back():
+    # The first trace ends at the last router that answers, and the rounds
+    # went no farther: 500 rounds after it recovered at hop 12, hops 1 to 8
+    # were still all that was probed.
+    path = SimPath(12, silent={9, 10, 11})
+    path.down = True
+    sim = Sim(path, alert_loss_pct=20.0, alert_window=20)
+    assert sim.route_len == 8 and not sim.m.reached_target
+    sim.rounds(20)
+    path.down = False
+    sim.rounds(30)                          # the next search is at 24 missed rounds
+    assert sim.m.reached_target and sim.route_len == 12
+    assert sim.events("info", f"{TARGET} is answering now, at hop 12")
+    assert sim.events("route") == []
+    path.down = True                        # and from here its alerts work
+    sim.rounds(10)
+    assert sim.alerting()
+
+
+def test_a_target_that_ignores_pings_costs_little_to_keep_looking_for():
+    path = SimPath(12)
+    path.down = True
+    sim = Sim(path)
+    path.sent.clear()
+    sim.rounds(600)
+    in_rounds = 600 * 11
+    assert sum(path.sent.values()) - in_rounds == 16 * 19      # 16 searches of TTL 12 to 30
+    assert not sim.m.reached_target and sim.events() == []
+
+
+def test_first_contact_does_not_overshoot_when_a_nearer_reply_is_lost():
+    path = SimPath(12, silent={9, 10, 11})
+    path.down = True
+    sim = Sim(path).rounds(2)
+    path.down = False
+    real, lost = path.probe, [12]           # the first probe at TTL 12 after it is back is lost
+
+    def lose_one(ttl):
+        if ttl in lost:
+            lost.remove(ttl)
+            path.sent[ttl] += 1
+            return timeout()
+        return real(ttl)
+    path.probe = lose_one
+    path.attach(sim.m)
+    sim.rounds(1)                           # the third missed round: the search runs
+    assert sim.route_len == 12, sim.events()
