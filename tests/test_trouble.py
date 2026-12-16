@@ -1,12 +1,14 @@
 """Where the trouble is (trouble.py): loss that carries to the destination,
-delay added by each place, worst first."""
+delay added by each place, worst first, and only what the probes can bear."""
+import random
+import re
 from types import SimpleNamespace as H
 
 from pingerplot import trouble
 
 
-def hop(ttl, place, avg, loss=0.0):
-    return H(ttl=ttl, place=place, avg=avg, loss_pct=loss)
+def hop(ttl, place, avg, loss=0.0, sent=600):
+    return H(ttl=ttl, place=place, avg=avg, loss_pct=loss, sent=sent)
 
 
 def _rank(hops):
@@ -91,7 +93,7 @@ def test_a_silent_hop_is_left_out_and_still_counts_for_its_neighbours():
 
 
 def _router(ttl, address, avg, loss=0.0, hostname=None, place=None):
-    return H(ttl=ttl, address=address, hostname=hostname, place=place, avg=avg, loss_pct=loss)
+    return H(ttl=ttl, address=address, hostname=hostname, place=place, avg=avg, loss_pct=loss, sent=600)
 
 
 def test_loss_that_starts_at_a_router_with_no_place_is_said():
@@ -145,9 +147,9 @@ def test_carried_loss():
     assert trouble.carried_loss([5, 20, 12, 15]) == [5, 12, 12, 15]
 
 
-def _path(*hops):
+def _path(*hops, sent=600):
     """(ttl, address, avg, loss) tuples, as rank reads them."""
-    return [H(ttl=t, address=a, avg=avg, loss_pct=loss) for t, a, avg, loss in hops]
+    return [H(ttl=t, address=a, avg=avg, loss_pct=loss, sent=sent) for t, a, avg, loss in hops]
 
 
 def test_loss_starting_at_one_router_on_several_paths_is_shared():
@@ -184,3 +186,115 @@ def test_one_path_alone_or_rate_limiting_or_delay_isnt_shared():
         "d.example.com": _path((1, isp, 70, 0), (2, "203.0.113.40", 72, 0)),
     }
     assert trouble.shared(paths) == []
+
+
+# --- what the probes can bear (2026-12 review, C3) ------------------------------
+
+def test_nothing_is_called_from_a_handful_of_probes():
+    """Three rounds in, one probe to the destination lost: "Loss reaching the
+    destination starts in Chicago (hop 3, 33%)" was the verdict."""
+    hops = [hop(1, "Portland", 1, sent=3), hop(2, "Boston", 9, sent=3),
+            hop(3, "Chicago", 30, loss=100 / 3, sent=3)]
+    rows = _rank(hops)
+    assert trouble.verdict(rows) == "Where the trouble is shows after 20 probes at every hop (3 so far)."
+    assert trouble.verdict(rows, quiet=True) == "", "an alert's text just leaves it out"
+    assert rows.onset is None and rows[0].loss_starts > 33, "the table keeps the plain figures"
+
+
+def test_the_hop_with_the_fewest_probes_decides():
+    # A route that just grew: the new last hop has 5 probes, the rest 600.
+    rows = _rank([hop(1, "Portland", 1), hop(2, "Boston", 9), hop(3, "Chicago", 30, loss=20, sent=5)])
+    assert rows.probes == 5
+    assert trouble.verdict(rows) == "Where the trouble is shows after 20 probes at every hop (5 so far)."
+    enough = _rank([hop(1, "Portland", 1, sent=20), hop(2, "Boston", 9, sent=20),
+                    hop(3, "Chicago", 30, loss=20, sent=20)])
+    assert trouble.verdict(enough).startswith("Loss reaching the destination starts in Chicago (hop 3, 20%)")
+
+
+def test_the_hop_named_is_where_the_loss_begins_not_where_the_place_does():
+    rows = _rank([hop(1, "Portland", 1), hop(2, "Dallas", 40), hop(3, "Dallas", 41),
+                  hop(4, "Dallas", 41, loss=9), hop(5, "Dallas", 42, loss=9)])
+    assert rows[0].ttls == [2, 3, 4, 5]
+    assert trouble.verdict(rows).startswith("Loss reaching the destination starts in Dallas (hop 4, 9%)")
+
+
+def test_a_few_lost_probes_are_not_loss_reaching_the_destination():
+    # Under four lost probes is within two standard errors of none.
+    one_stray = _rank([hop(1, "Portland", 1, sent=30), hop(2, "Boston", 4, loss=100 / 30, sent=30)])
+    assert trouble.verdict(one_stray) == trouble.NOTHING
+    three = _rank([hop(1, "Portland", 1, sent=100), hop(2, "Boston", 4, loss=3, sent=100)])
+    assert trouble.verdict(three) == trouble.NOTHING
+    four = _rank([hop(1, "Portland", 1, sent=100), hop(2, "Boston", 4, loss=4, sent=100)])
+    assert trouble.verdict(four) == "Loss reaching the destination starts in Boston (hop 2, 4%)."
+
+
+def test_a_step_within_the_noise_is_at_or_before():
+    """7 of 100 lost at the destination, 3 of 100 at the three hops before
+    it: the loss is real, but 3 against 7 is within sampling noise, so it
+    may have started earlier than the hop with the biggest step."""
+    rows = _rank([hop(1, "Portland", 1, sent=100), hop(2, "Boston", 4, sent=100),
+                  hop(3, "New York", 9, loss=3, sent=100), hop(4, "Ashburn", 12, loss=3, sent=100),
+                  hop(5, "Atlanta", 14, loss=3, sent=100), hop(6, "Dallas", 16, loss=7, sent=100)])
+    assert max(rows, key=lambda r: r.loss_starts).place == "Dallas"
+    assert trouble.verdict(rows) == "Loss reaching the destination (7%) starts at or before hop 6 (Dallas)."
+    onset = rows.onset
+    assert (onset.ttl, onset.exact, onset.most, onset.total) == (6, False, False, 7)
+
+
+def test_with_more_probes_the_same_step_is_called_outright():
+    rows = _rank([hop(1, "Portland", 1), hop(2, "Boston", 4), hop(3, "New York", 9, loss=3),
+                  hop(4, "Ashburn", 12, loss=3), hop(5, "Atlanta", 14, loss=3), hop(6, "Dallas", 16, loss=7)])
+    assert trouble.verdict(rows) == "Loss reaching the destination starts in Dallas (hop 6, 4%)."
+
+
+def test_when_no_one_step_is_sure_the_first_hop_surely_losing_is_named():
+    # 1% starts at hop 3, plainly; Dallas adds 1.2% over four hops, no step
+    # of it beyond noise. Dallas has the most, but hop 3 is where it starts.
+    rows = _rank([hop(1, "Portland", 1), hop(2, "Boston", 4), hop(3, "Chicago", 9, loss=1.0),
+                  hop(4, "Dallas", 12, loss=1.3), hop(5, "Dallas", 12, loss=1.6),
+                  hop(6, "Dallas", 13, loss=1.9), hop(7, "Dallas", 13, loss=2.2)])
+    assert max(rows, key=lambda r: r.loss_starts).place == "Dallas"
+    assert trouble.verdict(rows) == "Loss reaching the destination (2%) starts at hop 3 (Chicago)."
+
+
+def test_a_router_named_with_at_or_before_goes_by_its_address():
+    hops = [_router(1, "192.168.1.1", 1.0), _router(2, "198.51.100.2", 4.0, 0.5),
+            _router(3, "198.51.100.3", 6.0, 1.0), _router(4, "203.0.113.6", 9.0, 1.5)]
+    assert trouble.verdict(_rank(hops)) == ("Loss reaching the destination (2%) starts at or before "
+                                            "hop 3 (198.51.100.3).")
+
+
+def _noisy_verdicts(rng, probes, trials, true_loss=0.03, start=3, hops=12):
+    """Verdicts for paths that really lose ``true_loss`` of everything from
+    hop ``start`` on, each probe on its own: (named outright, right or not),
+    or None when the verdict hedges or says nothing of loss."""
+    out = []
+    for _ in range(trials):
+        path = []
+        for ttl in range(1, hops + 1):
+            lost = sum(rng.random() < true_loss for _ in range(probes)) if ttl >= start else 0
+            path.append(hop(ttl, f"city {ttl}", 10.0 * ttl, 100.0 * lost / probes, probes))
+        text = trouble.verdict(_rank(path))
+        named = re.match(r"Loss reaching the destination (?:\(\d+%\) starts at hop|starts in city) (\d+)",
+                         text)
+        assert named or "at or before" in text or not text.startswith("Loss"), text
+        out.append(int(named.group(1)) == start if named else None)
+    return out
+
+
+def test_sampling_noise_seldom_names_the_wrong_hop():
+    """The review's simulation: 3% lost from hop 3 of 12 on. With 100 probes
+    a hop the verdict named a later hop 57% of the time, with 600, 5%."""
+    few = _noisy_verdicts(random.Random(1), probes=100, trials=300)
+    assert few.count(False) / len(few) < 0.08
+    full = _noisy_verdicts(random.Random(2), probes=600, trials=100)
+    assert full.count(False) / len(full) < 0.08 and full.count(True) / len(full) > 0.9
+
+
+def test_shared_trouble_waits_for_enough_probes_too():
+    gw, isp = "192.0.2.1", "198.51.100.2"
+    def paths(sent):
+        return {"a.example.com": _path((1, gw, 1, 0), (2, isp, 5, 40), (3, "203.0.113.10", 20, 40), sent=sent),
+                "b.example.com": _path((1, gw, 1, 0), (2, isp, 5, 40), (3, "203.0.113.20", 30, 40), sent=sent)}
+    assert trouble.shared(paths(5)) == []
+    assert [s.address for s in trouble.shared(paths(20))] == [isp]

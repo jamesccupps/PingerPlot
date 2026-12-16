@@ -97,6 +97,31 @@ def test_no_loss_is_claimed_while_the_destination_has_never_answered():
     m.shutdown()
 
 
+def test_an_alert_from_a_handful_of_probes_says_nothing_of_where(monkeypatch):
+    """A 4-probe alert window fires on 4 probes; where the loss starts can't
+    be told from them. The text leaves it out; the webhook still gets the
+    places and what was measured."""
+    sent, done = [], threading.Event()
+    monkeypatch.setattr(monmod, "_send_webhook", lambda url, payload: (sent.append(payload), done.set()))
+    m = _monitor()
+    m.alert_window = 4
+    m.webhook_url = "https://hooks.example.com/services/x"
+    hops = [Hop(1), Hop(2)]
+    _record(hops[0], [4.0] * 4, "198.51.100.1")
+    _record(hops[1], [30.0, None, 31.0, None], DEST)
+    hops[0].hostname = "ae1.cr1.bos1.example.net"
+    m._hops, m.route_len = hops, 2
+    m._evaluate_alerts(2)
+    events, _last = m.events_after(-1)
+    (alert,) = [e.text for e in events if e.kind == "alert"]
+    assert alert == "ALERT: Hop 2 (203.0.113.10): 50% packet loss over last 4 probes"
+    assert done.wait(5)
+    assert sent[0]["where"] == [
+        {"place": "203.0.113.10", "hops": [2], "delay_added_ms": 26.5, "loss_starts_pct": 50.0},
+        {"place": "Boston, US", "hops": [1], "delay_added_ms": 4.0, "loss_starts_pct": 0.0}]
+    m.shutdown()
+
+
 def test_a_clear_carries_no_verdict(monkeypatch):
     monkeypatch.setattr("pingerplot.monitor.ALERT_CLEAR_WINDOWS", 0)   # clear at once
     m = _monitor()

@@ -1739,8 +1739,7 @@ class Monitor:
             return str(place) if place is not None else None    # rank names it
 
         rows = trouble.rank(views, label, reached)
-        verdict = trouble.verdict(rows, trouble.destination_silent(views, reached))
-        return ("" if verdict == trouble.NOTHING else verdict), rows
+        return trouble.verdict(rows, trouble.destination_silent(views, reached), quiet=True), rows
 
     def _clear_all_alerts(self) -> None:
         self._retire_alerts(keep_ttl=None)

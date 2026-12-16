@@ -9,12 +9,13 @@ from pingerplot.geoip import GeoInfo, GeoResolver
 from pingerplot.gui_charts import Ink
 
 
-def _views():
+def _views(sent=100):
     return [
-        V(ttl=1, address="192.168.1.1", hostname="gw.lan", loss_pct=0.0, avg=1.0),
-        V(ttl=2, address="198.51.100.1", hostname="ae1.cr1.bos1.example.net", loss_pct=0.0, avg=8.0),
-        V(ttl=3, address="198.51.100.2", hostname="ae2.cr2.chcgil09.example.net", loss_pct=6.0, avg=38.0),
-        V(ttl=4, address="203.0.113.9", hostname="svc.example.com", loss_pct=6.0, avg=40.0),
+        V(ttl=1, address="192.168.1.1", hostname="gw.lan", loss_pct=0.0, avg=1.0, sent=sent),
+        V(ttl=2, address="198.51.100.1", hostname="ae1.cr1.bos1.example.net", loss_pct=0.0, avg=8.0, sent=sent),
+        V(ttl=3, address="198.51.100.2", hostname="ae2.cr2.chcgil09.example.net", loss_pct=6.0, avg=38.0,
+          sent=sent),
+        V(ttl=4, address="203.0.113.9", hostname="svc.example.com", loss_pct=6.0, avg=40.0, sent=sent),
     ]
 
 
@@ -52,12 +53,31 @@ def test_the_trouble_table_in_the_window(app):
     assert "starts in Chicago, US (hop 3, 6%)" in app.trouble_label.cget("text")
 
 
+def test_the_window_waits_for_enough_probes_before_saying_where(app):
+    """Five rounds in: the table shows what's been measured, the line above
+    it says what it's waiting for, and no other target's trouble is added."""
+    app._monitors["a.example.com"] = _Running(_views(sent=5))
+    app._monitors["b.example.com"] = _Running(_views(sent=5))
+    app._active, app._shared_at = "a.example.com", -1e9
+    try:
+        app._fill_trouble(_views(sent=5))
+        assert app.trouble_label.cget("text") == ("Where the trouble is shows after 20 probes at every hop "
+                                                  "(5 so far).")
+        rows = [app.trouble_tree.item(i, "values") for i in app.trouble_tree.get_children()]
+        assert rows[0][0] == "Chicago, US" and rows[0][3] == "6%"
+    finally:
+        for n in ("a.example.com", "b.example.com"):
+            del app._monitors[n]
+        app._active, app._shared_at = None, -1e9
+
+
 def test_the_window_says_when_loss_starts_at_a_router_it_cannot_place(app):
     """Every hop loses 8% from the first one on, a private address: the
     table has a row for it and the verdict names it."""
-    views = [V(ttl=1, address="192.168.1.1", hostname="", loss_pct=8.0, avg=2.0),
-             V(ttl=2, address="198.51.100.1", hostname="ae1.cr1.bos1.example.net", loss_pct=8.0, avg=8.0),
-             V(ttl=3, address="203.0.113.9", hostname="svc.example.com", loss_pct=8.0, avg=12.0)]
+    views = [V(ttl=1, address="192.168.1.1", hostname="", loss_pct=8.0, avg=2.0, sent=100),
+             V(ttl=2, address="198.51.100.1", hostname="ae1.cr1.bos1.example.net", loss_pct=8.0, avg=8.0,
+               sent=100),
+             V(ttl=3, address="203.0.113.9", hostname="svc.example.com", loss_pct=8.0, avg=12.0, sent=100)]
     app._fill_trouble(views)
     rows = [app.trouble_tree.item(i, "values") for i in app.trouble_tree.get_children()]
     assert rows[0][:2] == ("192.168.1.1", "hop 1") and rows[0][3] == "8%"
@@ -163,9 +183,10 @@ class _Running:
 
 def test_the_map_says_when_other_targets_lose_packets_at_the_same_router(app):
     def path(dest):
-        return [V(ttl=1, address="192.168.1.1", hostname="gw.lan", loss_pct=0.0, avg=1.0),
-                V(ttl=2, address="198.51.100.2", hostname="ae1.cr1.bos1.example.net", loss_pct=8.0, avg=8.0),
-                V(ttl=3, address=dest, hostname="", loss_pct=8.0, avg=20.0)]
+        return [V(ttl=1, address="192.168.1.1", hostname="gw.lan", loss_pct=0.0, avg=1.0, sent=100),
+                V(ttl=2, address="198.51.100.2", hostname="ae1.cr1.bos1.example.net", loss_pct=8.0, avg=8.0,
+                  sent=100),
+                V(ttl=3, address=dest, hostname="", loss_pct=8.0, avg=20.0, sent=100)]
     app._monitors["a.example.com"] = _Running(path("203.0.113.10"))
     app._monitors["b.example.com"] = _Running(path("203.0.113.20"))
     app._active, app._shared_at = "a.example.com", -1e9
@@ -185,8 +206,10 @@ def test_the_map_says_when_other_targets_lose_packets_at_the_same_router(app):
 def test_the_map_claims_no_loss_for_a_destination_that_never_answered(app):
     """The hops end at the last router that answered, which leaves 40% of its
     pings unanswered. The monitor knows the destination was never reached."""
-    views = [V(ttl=1, address="198.51.100.1", hostname="ae1.cr1.bos1.example.net", loss_pct=0.0, avg=12.0),
-             V(ttl=2, address="198.51.100.2", hostname="be6.ccr32.dfw01.example.net", loss_pct=40.0, avg=52.0)]
+    views = [V(ttl=1, address="198.51.100.1", hostname="ae1.cr1.bos1.example.net", loss_pct=0.0, avg=12.0,
+               sent=100),
+             V(ttl=2, address="198.51.100.2", hostname="be6.ccr32.dfw01.example.net", loss_pct=40.0, avg=52.0,
+               sent=100)]
     app._monitors["quiet.example.com"] = _Running(views, reached=False)
     app._active, app._shared_at = "quiet.example.com", -1e9
     app._past_routes["quiet.example.com"] = (time.monotonic(), [])   # no history read behind the test
