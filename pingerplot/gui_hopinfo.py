@@ -17,6 +17,7 @@ from typing import List, Optional, Tuple
 
 from . import history, investigate, locating, places, sharedhops
 from .gui_charts import fmt_ms
+from .gui_widgets import address_width
 from .locating import Where
 
 
@@ -107,6 +108,11 @@ class HopDetails(tk.Toplevel):
             tree.column(key, width=S(width), anchor="w", stretch=key == "where")
         tree.pack(fill="both", expand=True)
         seen = self._recent_routers(app, target, ttl)
+        # Wide enough for an IPv6 router (up to 39 characters), out of what
+        # the window's 600 px of table leave once the other columns have theirs.
+        others = sum(S(w) for key, _t, w in cols if key != "router")
+        tree.column("router", width=address_width(tree, look.font(), [r.addr for r in seen],
+                                                   S(140), S(600) - others - S(4), S(16)))
         if not seen:
             tree.insert("", "end", values=("Nothing recorded yet (or history is off).", "", "", "", ""))
         total = sum(r.recv for r in seen) or 1

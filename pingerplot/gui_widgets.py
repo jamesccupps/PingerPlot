@@ -336,6 +336,26 @@ def fit_columns(tree: ttk.Treeview, flex: Dict[str, Tuple[int, int]]) -> Callabl
     return fit
 
 
+def text_px(widget, font, text: str) -> int:
+    """How wide ``text`` is in ``font``, in screen pixels."""
+    return int(widget.tk.call("font", "measure", font, text))
+
+
+def address_width(widget, font, addresses, base: int, room: int, pad: int) -> int:
+    """The width for a column of addresses: ``base``, which holds an IPv4
+    address (15 characters), unless an IPv6 one (up to 39) needs more. Each
+    is measured, as the font is proportional and the longest isn't the
+    widest (ffff is narrower than 8888), plus ``pad``. Never past ``room``,
+    what the table has once its other columns are at their narrowest, so
+    the numbers stay in view: in a window too narrow for a whole address it
+    is cut off, as names are."""
+    wide = {a for a in addresses if a and len(a) > 15}
+    if not wide:
+        return base
+    need = max(text_px(widget, font, a) for a in wide) + pad
+    return max(base, min(need, room))
+
+
 def side_scroll(tree: ttk.Treeview, parent) -> ttk.Scrollbar:
     """A horizontal scrollbar for ``tree`` that's there only when its columns
     don't fit: in a narrow window nothing is cut off out of reach, and in a

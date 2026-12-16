@@ -135,3 +135,29 @@ def test_the_source_address_box_holds_an_ipv6_address(app):
     box = next(e for e in entries(app.settings_page) if isinstance(e, ttk.Entry)
                and str(e.cget("textvariable")) == str(app.defaults["source_ip"]))
     assert int(box.cget("width")) * app._text_px("0") >= app._text_px("2001:db8:5555:6666:7777:8888:9999:aaaa")
+
+
+def _details_router_column(app, target, addresses):
+    import time
+    from pingerplot import gui_hopinfo
+    now = time.time()
+    rec = app.recorder
+    run = rec.begin_run(target, "icmp", None, {})
+    for i, addr in enumerate(addresses * 30):
+        rec.probe(run, now - 3600 + i, i, 3, addr, 5.0, 0)
+    rec.end_run(run)
+    rec.flush()
+    win = gui_hopinfo.HopDetails(app, target, 3, addresses[0], None)
+    try:
+        tree, = [w for w in win.winfo_children()[0].winfo_children() if w.winfo_class() == "Treeview"]
+        assert sorted(tree.item(i, "values")[0] for i in tree.get_children()) == sorted(addresses)
+        return int(tree.column("router", "width"))
+    finally:
+        win.destroy()
+
+
+def test_the_details_router_column_holds_an_ipv6_address(app):
+    """It was 140 px, for IPv4."""
+    assert _details_router_column(app, "v4.example.net", ["192.0.2.1", "192.0.2.2"]) == app.s(140)
+    width = _details_router_column(app, "v6.example.net", ["2001:db8:5555:6666:7777:8888:9999:aaaa", LONG])
+    assert width >= app._text_px("2001:db8:5555:6666:7777:8888:9999:aaaa")

@@ -35,8 +35,8 @@ from .gui_history import HistoryPage
 from .gui_settings import (REPO_URL, EditTargetDialog, OptionVars, SettingsPage, clean_label,
                            full_log_path)
 from .gui_updates import Updates
-from .gui_widgets import (Nav, ScrollFrame, TargetCard, WheelScroll, bind_context_menu, fit_columns,
-                          side_scroll)
+from .gui_widgets import (Nav, ScrollFrame, TargetCard, WheelScroll, address_width, bind_context_menu,
+                          fit_columns, side_scroll, text_px)
 from .model import DEFAULT_HISTORY, HopView, csv_safe, draw_version, mos, mos_label
 from . import monitor
 from .monitor import Monitor
@@ -2239,28 +2239,22 @@ class App:
 
     def _text_px(self, text: str) -> int:
         """How wide ``text`` is in a table's font, in screen pixels."""
-        return int(self.root.tk.call("font", "measure", self.look.font(), text))
+        return text_px(self.root, self.look.font(), text)
 
     def _fit_address(self, addresses) -> None:
-        """The Address column, as wide as the widest address in it: IPv6
-        ones run to 39 characters, and the width that holds IPv4's 15 cut
-        them off. Measured, each of them: the font is proportional, and the
-        longest isn't the widest (ffff is narrower than 8888). The text
-        columns give up the room (fit_columns), but never so much that the
-        numbers go out of sight: in a window too narrow for that, the
-        addresses are cut off as the names are. Back to the IPv4 width when
-        they're gone."""
+        """The Address column, as wide as the widest address in it
+        (gui_widgets.address_width), the text columns giving up the room
+        (fit_columns); back to the IPv4 width when they're gone. Worked out
+        again only when the addresses or the table's width change."""
         addresses = frozenset(a for a in addresses if len(a) > 15)
         table = self.tree.winfo_width()
         if (addresses, table) == self._address_texts:
             return
         self._address_texts = (addresses, table)
-        base = self.s(ADDRESS_WIDTH)
-        need = max([base] + [self._text_px(a) + self.s(16) for a in addresses])
-        if need > base:
-            others = sum(self.s(TEXT_MIN.get(key, width)) for key, _t, width, _a in COLUMNS
-                         if key != "address")
-            need = max(base, min(need, table - others - 4))
+        others = sum(self.s(TEXT_MIN.get(key, width)) for key, _t, width, _a in COLUMNS
+                     if key != "address")
+        need = address_width(self.root, self.look.font(), addresses, self.s(ADDRESS_WIDTH),
+                             table - others - 4, self.s(16))
         if need != self._address_width:
             self._address_width = need
             self.tree.column("address", width=need)
