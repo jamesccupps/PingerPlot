@@ -12,7 +12,7 @@ import webbrowser
 from tkinter import filedialog, messagebox, ttk
 from typing import Callable, Dict, Optional
 
-from . import __version__, monitor, settings, tcpudp, winplatform
+from . import __version__, monitor, settings, sharedhops, tcpudp, winplatform
 from .gui_widgets import ScrollFrame, section, setting_row
 
 REPO_URL = "https://github.com/jamesccupps/PingerPlot"
@@ -39,6 +39,7 @@ FIELDS = (
     ("source_ip", "str", "", "source_ip"),
     ("resolve_names", "bool", True, "resolve_names"),
     ("final_hop_only", "bool", False, "final_hop_only"),
+    ("share_hops", "bool", True, "share_hops"),
     ("alert_enabled", "bool", True, "alerts_enabled"),
     ("alert_loss_pct", "str", "20", "alert_loss"),
     ("alert_latency_ms", "str", "250", "alert_latency"),
@@ -217,6 +218,12 @@ def build_option_form(parent, look, ov: OptionVars, browse_log: Callable[[], Non
     setting_row(card, look, "Look up hostnames", "Reverse DNS for every hop.", _switch(ov["resolve_names"]))
     setting_row(card, look, "Destination only",
                 "Ping just the destination, without mapping the route.", _switch(ov["final_hop_only"]))
+    setting_row(card, look, "Probe shared hops once",
+                "Targets that start out through the same routers (your gateway, your ISP) share one "
+                "probe a round for each of those hops instead of sending one each, and each still "
+                f"probes them itself every {sharedhops.SELF_CHECK_ROUNDS}th round. Fewer probes, and "
+                "a gateway that limits its replies stops showing loss that isn't there. ICMP only.",
+                _switch(ov["share_hops"]))
 
     card = section(parent, look, "Alerts")
     setting_row(card, look, "Alert on the destination",

@@ -11,6 +11,8 @@ designed to sit behind Windows Task Scheduler.
 A config's ``webhook_format`` is what the webhook is sent as: "json" (the
 generic payload), "ntfy", "slack", "teams" or "discord". ``webhook_remind_min``
 sends it the alerts again every so many minutes while any lasts (0: never).
+``share_hops`` (true unless set false) probes a hop that several of the
+config's ICMP targets go through once for all of them (see sharedhops).
 
 Pure standard library (json + argparse + signal), like the rest of the app.
 """
@@ -45,6 +47,7 @@ SAMPLE_CONFIG = {
         "source_ip": "",
         "resolve_names": True,
         "final_hop_only": False,
+        "share_hops": True,
         "alert_loss_pct": 20,
         "alert_latency_ms": 250,
         "alert_window": 20,
@@ -121,6 +124,7 @@ def _target_options(defaults: dict, target_cfg: dict) -> Tuple[str, dict]:
         # the target is skipped with the reason, not sent the wrong shape.
         webhook_format=str(opts.get("webhook_format", "json")),
         webhook_remind_min=int(opts.get("webhook_remind_min", 0)),
+        share_hops=_flag(opts, "share_hops", True),
     )
     return target, kwargs
 

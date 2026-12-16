@@ -95,3 +95,17 @@ def test_a_corrupt_saved_entry_falls_back_instead_of_killing_startup(app, isolat
     assert app._monitors["192.0.2.5"].log_path == ""
     for m in app._monitors.values():
         assert m.interval == float(app.interval_var.get())
+
+
+def test_sharing_hops_is_a_target_setting_on_by_default(tk_root):
+    """Saved with the defaults (share_hops) and with each target's options."""
+    from pingerplot.gui_settings import OptionVars
+    ov = OptionVars(tk_root)
+    assert ov.to_options()["share_hops"] is True
+    ov.load_settings({"share_hops": False})
+    assert ov.to_options()["share_hops"] is False
+    saved = {}
+    ov.save_settings(saved)
+    assert saved["share_hops"] is False
+    ov.load_options({"share_hops": True})
+    assert ov.to_options()["share_hops"] is True

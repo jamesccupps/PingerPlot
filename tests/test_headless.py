@@ -19,7 +19,7 @@ def test_target_options_merges_defaults_and_overrides():
 def test_a_quoted_false_is_refused_not_taken_as_true():
     """bool("false") is True: the option used to switch on."""
     import pytest
-    for key in ("final_hop_only", "resolve_names", "alert_enabled"):
+    for key in ("final_hop_only", "resolve_names", "alert_enabled", "share_hops"):
         with pytest.raises(ValueError, match=key):
             headless._target_options({}, {"target": "192.0.2.1", key: "false"})
     _t, kw = headless._target_options({}, {"target": "192.0.2.1", "final_hop_only": 0,
@@ -64,3 +64,13 @@ def test_main_rejects_empty_targets(tmp_path):
     cfg = tmp_path / "monitor.json"
     cfg.write_text(json.dumps({"targets": []}), encoding="utf-8")
     assert headless.main([str(cfg)]) == 1
+
+
+def test_targets_share_hops_unless_the_config_says_not_to():
+    _t, kw = headless._target_options({}, {"target": "192.0.2.1"})
+    assert kw["share_hops"] is True
+    _t, kw = headless._target_options({"share_hops": False}, {"target": "192.0.2.1"})
+    assert kw["share_hops"] is False
+    _t, kw = headless._target_options({"share_hops": False}, {"target": "192.0.2.1", "share_hops": True})
+    assert kw["share_hops"] is True
+    assert headless.SAMPLE_CONFIG["defaults"]["share_hops"] is True
