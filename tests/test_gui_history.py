@@ -77,6 +77,13 @@ def test_the_page_shows_the_target_and_its_routes(page):
     assert bad[3] != "0.0%", "the second route was the lossy one"
 
 
+def test_the_page_says_where_the_trouble_was(page):
+    """The live Map's verdict, over the range: the destination lost probes
+    in the second ten minutes and nothing before it did."""
+    assert page.trouble.cget("text").startswith(
+        f"Where the trouble was: Loss reaching the destination starts at {DEST} (hop 2, ")
+
+
 def test_hops_list_both_routers_at_hop_1(page):
     tree = page.hops_tree
     first = tree.get_children()[0]
@@ -169,6 +176,8 @@ def test_a_destination_that_never_answers_is_named_as_the_last_hop(page, app):
     assert page.chart_note.cget("text").startswith("Graphing the last hop that answers.")
     assert page.routes_tree.heading("loss", "text") == "Last hop loss"
     assert [page.hops_tree.item(i, "text") for i in page.hops_tree.get_children()] == ["Hop 1", "Hop 2"]
+    assert page.trouble.cget("text").startswith(
+        "Where the trouble was: The destination doesn't answer, so where loss starts can't be told")
     page.target_var.set("svc.example.com")
     page._pick_target()
     page.data = None

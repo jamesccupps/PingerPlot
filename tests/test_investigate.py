@@ -94,6 +94,44 @@ def test_a_range_before_anything_was_recorded_is_empty(reader):
     assert investigate.routes(reader, "svc.example.com", 0, 1000) == []
 
 
+def _names_only():
+    from pingerplot import locating
+    return locating.Locator(None)
+
+
+def test_where_the_trouble_was_over_a_range(reader):
+    """The live Map's verdict, from the range's hops: the destination lost a
+    quarter of its probes, and nothing before it lost any."""
+    rows = investigate.hops(reader, "svc.example.com", T0, T0 + 1199)
+    stats = investigate.hop_stats(rows)
+    # 600 replies at 10 ms and 300 at 40: 20 on average.
+    assert [(s.ttl, s.sent, s.avg) for s in stats] == [(1, 1200, 1.0), (2, 1200, 5.0), (3, 1200, 20.0)]
+    assert stats[2].address == DEST and stats[2].loss_pct == 25.0
+    text = investigate.where_trouble(rows, _names_only(), reached=True)
+    assert text.startswith(f"Loss reaching the destination starts at {DEST} (hop 3, 25%)")
+    assert text.endswith(f"the most delay is added at {DEST} (+15 ms).")
+    # The second half alone: the same loss, now at 50%.
+    text = investigate.where_trouble(investigate.hops(reader, "svc.example.com", T0 + 600, T0 + 1199),
+                                     _names_only(), reached=True)
+    assert f"starts at {DEST} (hop 3, 50%)" in text
+
+
+def test_where_the_trouble_was_needs_enough_probes():
+    def hop(ttl, addr, sent, recv):
+        return investigate.HopRow(ttl, sent, recv, [investigate.Router(addr, recv, 5.0, 4.0, 6.0, 0.5)])
+    rows = [hop(1, R1a, 40, 40), hop(2, R2, 11, 11), hop(3, DEST, 40, 30)]
+    assert investigate.where_trouble(rows, _names_only(), reached=True) == (
+        "Too few probes in this range to say where the trouble was (11 at the quietest hop; "
+        "it takes 20).")
+
+
+def test_where_the_trouble_was_with_a_destination_that_never_answered(reader):
+    rows = investigate.hops(reader, "svc.example.com", T0, T0 + 1199)[:2]
+    text = investigate.where_trouble(rows, _names_only(), reached=False)
+    assert text.startswith("The destination doesn't answer, so where loss starts can't be told")
+    assert investigate.where_trouble([], _names_only(), reached=True) == ""
+
+
 def test_describe_route():
     assert investigate.describe_route([[R1a, R1b], [], [DEST]], {DEST: "svc"}) == \
         f"{R1a} / {R1b}  >  *  >  svc"

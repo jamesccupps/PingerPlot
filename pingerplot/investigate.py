@@ -20,6 +20,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Dict, List, Optional, Tuple
 
+from . import trouble
 from .history import Reader
 
 
@@ -301,6 +302,52 @@ def hops(reader: Reader, target: str, since: float, until: float,
     for hop in out.values():
         hop.routers.sort(key=lambda r: -r.recv)
     return [out[t] for t in sorted(out)]
+
+
+@dataclass
+class HopStat:
+    """One hop of a range as trouble.rank and a Locator read a hop: its
+    figures over the range, and its busiest router as the one at it."""
+    ttl: int
+    sent: int
+    loss_pct: float
+    avg: Optional[float]
+    address: Optional[str]
+    hostname: Optional[str]
+    best_here: Optional[float]
+
+
+def hop_stats(rows: List[HopRow]) -> List[HopStat]:
+    """hops()'s rows as trouble.rank takes them. A hop's average is over
+    all its routers' replies, as the live table's is."""
+    out = []
+    for hop in rows:
+        recv = sum(r.recv for r in hop.routers if r.avg is not None)
+        total = sum(r.avg * r.recv for r in hop.routers if r.avg is not None)
+        first = hop.routers[0] if hop.routers else None
+        out.append(HopStat(hop.ttl, hop.sent, hop.loss_pct, total / recv if recv else None,
+                           first.addr if first else None, first.name if first else None,
+                           first.rtt_min if first else None))
+    return out
+
+
+def where_trouble(rows: List[HopRow], where, reached: bool) -> str:
+    """Where the trouble was over the range: the live Map's verdict
+    (trouble.py), from the range's hop rows placed by ``where`` (a
+    locating.Locator). ``reached``: the target's own address answered in
+    the range (End.destination); otherwise the last row is a router. ""
+    when nothing answered."""
+    def place(v):
+        w = where.view(v)
+        return w.text, w.point
+
+    stats = hop_stats(rows)
+    ranked = trouble.rank(stats, place, reached)
+    if ranked and ranked.probes < trouble.MIN_PROBES:
+        # Its own words: the live text's "so far" reads oddly of a range that has ended.
+        return (f"Too few probes in this range to say where the trouble was ({ranked.probes} at "
+                f"the quietest hop; it takes {trouble.MIN_PROBES}).")
+    return trouble.verdict(ranked, trouble.destination_silent(stats, reached))
 
 
 ANCHOR_WINDOW = 3600.0      # seconds, at the end of a range: see named_routers

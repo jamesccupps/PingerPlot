@@ -8,6 +8,8 @@ forth), and the page shows:
   the Hops table), with the route in use drawn as a coloured band above it,
   reroutes and alerts marked and the time nothing was monitoring shaded;
   hovering reads out the moment under the pointer;
+* where the trouble was over the range, in the live Map's words
+  (trouble.py);
 * Routes: every route taken, how long, and how the destination did on each,
   so the bad path stands out;
 * Hops: every router seen at each hop and how it did, so "which router" has
@@ -318,6 +320,10 @@ class HistoryPage(ttk.Frame):
         self.summary.pack(side="top", anchor="w", pady=(S(10), 0))
         self.detail = ttk.Label(self, text="", style="Muted.TLabel")
         self.detail.pack(side="top", anchor="w")
+        self.trouble = ttk.Label(self, text="", justify="left")
+        self.trouble.pack(side="top", anchor="w", pady=(S(4), 0))
+        self.bind("<Configure>",
+                  lambda e: self.trouble.configure(wraplength=max(S(200), e.width - S(48))))
 
         card = ttk.Frame(self, style="Tile.TFrame", padding=(S(6), S(6)))
         card.pack(side="top", fill="x", pady=(S(8), 0))
@@ -625,6 +631,8 @@ class HistoryPage(ttk.Frame):
                 self.summary.configure(text=f"{d['target']}: nothing recorded in this range")
             self.detail.configure(text=f"{when}  ·  {len(d['routes'])} route(s)  ·  {reroutes} reroute(s) "
                                        f"or moves  ·  {alerts} alert(s)")
+        verdict = self.trouble_text()
+        self.trouble.configure(text=f"Where the trouble was: {verdict}" if verdict else "")
         end = "the last hop that answers" if at_last_hop(d.get("end")) else "the destination"
         self.chart_note.configure(
             text=f"Graphing {end}. Pick a hop under Hops to graph it." if self.hop is None
@@ -661,6 +669,22 @@ class HistoryPage(ttk.Frame):
                 investigate.describe_route(r.hops)))))
         sync_tree(tree, rows, self._shown_rows.setdefault("routes", {}))
 
+    def _locator(self) -> locating.Locator:
+        """Where the range's routers are: the Hops table's Location column
+        and where the trouble was both read it, so the two agree."""
+        return locating.Locator(self.app.geo, self.data.get("anchors", ()), [
+            (hop.ttl, hop.routers[0].addr, hop.routers[0].name, hop.routers[0].rtt_min)
+            for hop in self.data["hops"] if len(hop.routers) == 1])
+
+    def trouble_text(self) -> str:
+        """Where the trouble was over the range shown, as the live Map says
+        it of the last 600 probes; "" with nothing to judge."""
+        d = self.data
+        end = d.get("end") if d else None
+        if not d or d["error"] or not d["hops"] or end is None or end.point is None:
+            return ""
+        return investigate.where_trouble(d["hops"], self._locator(), end.destination)
+
     def _fill_hops(self) -> None:
         tree = self.hops_tree
         geo = self.app.geo
@@ -668,9 +692,7 @@ class HistoryPage(ttk.Frame):
             for hop in self.data["hops"]:
                 for r in hop.routers:
                     geo.request(r.addr)
-        where = locating.Locator(geo, self.data.get("anchors", ()), [
-            (hop.ttl, hop.routers[0].addr, hop.routers[0].name, hop.routers[0].rtt_min)
-            for hop in self.data["hops"] if len(hop.routers) == 1])
+        where = self._locator()
         rows = []
         for hop in self.data["hops"]:
             routers = hop.routers
