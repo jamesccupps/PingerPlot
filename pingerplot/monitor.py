@@ -93,6 +93,10 @@ RECOVERING = " (recovering)"
 # SYN each (tcpudp._one_syn) hear the RST at once; only a Windows where that
 # option doesn't take still waits it out.
 MAX_TIMEOUT_MS = 10_000      # the Settings field's own ceiling
+# The largest ICMP payload a 1500-byte link carries in one packet: 1472 for
+# IPv4 (20-byte header, 8 of ICMP), the Settings field's ceiling; 1452 for
+# IPv6 (a 40-byte header), whose routers never fragment.
+MAX_PAYLOAD_V6 = 1452
 TCP_REFUSAL_FLOOR_MS = 3000
 
 
@@ -495,6 +499,7 @@ class Monitor:
         self._start_failure = ""
         self._noted = False
         self.interval_note = ""  # set when the interval is shorter than a round can be
+        self.size_note = ""      # set when an IPv6 target lowers the packet size
         self.log_note = ""       # set when the probe log could not be opened
         self._log_fh = None
         self._rotate_retry_at = 0.0  # monotonic time before which not to retry a rollover
@@ -651,6 +656,7 @@ class Monitor:
             )
             self.timeout_ms = TCP_REFUSAL_FLOOR_MS
         self.interval_note = ""
+        self.size_note = ""
         if self.interval * 1000 < self.timeout_ms:
             # A round waits for every hop, so a silent one holds it to the reply
             # timeout and the next starts straight after. Silent hops are the
@@ -1230,6 +1236,16 @@ class Monitor:
             self.target_ip = ip
         if self.recorder is not None:
             self.recorder.set_target_ip(self._rec_runs.get(gen), ip)
+        if self.packet_type == "icmp" and inet.is_v6(ip) and self.packet_size > MAX_PAYLOAD_V6:
+            # Known only now the address is: lowered rather than sent in
+            # fragments, which some paths drop, and said, as the timeout's
+            # floor is. TCP sends no payload and UDP isn't sent over IPv6.
+            self.size_note = (
+                f"packet size lowered {self.packet_size} -> {MAX_PAYLOAD_V6} bytes: over IPv6 "
+                f"that is the most a 1500-byte link carries in one packet (40-byte header, "
+                f"8 of ICMPv6), and IPv6 routers never fragment")
+            self.packet_size = MAX_PAYLOAD_V6
+            self._payload = _build_payload(self.packet_size)
 
         if not self._noted:             # once a run, however many tries it takes to start
             self._noted = True
@@ -1239,6 +1255,8 @@ class Monitor:
                 self._log_event("info", self.timeout_note)
             if self.interval_note:
                 self._log_event("info", self.interval_note)
+            if self.size_note:
+                self._log_event("info", self.size_note)
             if self.log_note:
                 self._log_event("warn", self.log_note)
             if self._choice_note:
