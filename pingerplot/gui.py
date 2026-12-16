@@ -28,7 +28,7 @@ from . import theme as themes, tkthreads, tray as traymod, updater, winplatform,
 from . import gui_hopinfo, gui_recording, investigate, locating, trouble
 from .gui_charts import BAD_MS, WARN_MS, Ink, draw_graph, draw_map, draw_timeline, fmt_ms, row_tag
 from .gui_history import HistoryPage
-from .gui_settings import REPO_URL, EditTargetDialog, OptionVars, SettingsPage
+from .gui_settings import REPO_URL, EditTargetDialog, OptionVars, SettingsPage, full_log_path
 from .gui_updates import Updates
 from .gui_widgets import (Nav, ScrollFrame, TargetCard, WheelScroll, bind_context_menu, fit_columns,
                           side_scroll)
@@ -851,8 +851,17 @@ class App:
         # text_option, not str(): {"a": 1} from a hand-edited settings.json
         # became a log file called "{'a': 1}" in the working folder; refused,
         # the target falls back to the defaults instead.
-        options["log_path"] = monitor.per_target_log_path(
-            monitor.text_option(options.get("log_path"), "log_path"), target)
+        typed = monitor.text_option(options.get("log_path"), "log_path")
+        log_path = full_log_path(typed)
+        if log_path and not os.path.isabs(typed):
+            # Named without a folder: it goes in ours (PingerPlot, in
+            # Documents), made on first use. If that fails, the engine says
+            # it can't open the log, as for any path it can't write.
+            try:
+                os.makedirs(os.path.dirname(log_path), exist_ok=True)
+            except OSError:
+                pass
+        options["log_path"] = monitor.per_target_log_path(log_path, target)
 
         if mon is None:
             mon = Monitor(recorder=self.recorder)

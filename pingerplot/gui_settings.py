@@ -5,12 +5,13 @@ setting can't exist in one and be missing from the other."""
 from __future__ import annotations
 
 import math
+import os
 import tkinter as tk
 import webbrowser
 from tkinter import filedialog, messagebox, ttk
-from typing import Callable, Dict
+from typing import Callable, Dict, Optional
 
-from . import __version__, monitor, tcpudp, winplatform
+from . import __version__, monitor, settings, tcpudp, winplatform
 from .gui_widgets import ScrollFrame, section, setting_row
 
 REPO_URL = "https://github.com/jamesccupps/PingerPlot"
@@ -133,8 +134,31 @@ def _entry(var, width=28):
     return lambda parent: ttk.Entry(parent, textvariable=var, width=width, style="Card.TEntry")
 
 
-def build_option_form(parent, look, ov: OptionVars, browse_log: Callable[[], None]) -> None:
-    """The Probing, Alerts and Logging sections, bound to ``ov``."""
+def full_log_path(typed: str) -> str:
+    """Where the window writes a probe log typed as ``typed``: as typed when
+    it names its folder, otherwise in settings.log_dir(). Not relative to
+    wherever the program was started from, which is what open() does."""
+    typed = typed.strip()
+    return os.path.normpath(os.path.join(settings.log_dir(), typed)) if typed else ""
+
+
+def log_path_note(typed: str, target: Optional[str] = None) -> str:
+    """The line under the log setting: the file a target's probes go to, in
+    full. ``target`` is the one being edited; without it, the pattern."""
+    full = full_log_path(typed)
+    if not full:
+        return f"A name without a folder goes in {settings.log_dir()}."
+    if target is not None:
+        return f"This target's file: {monitor.per_target_log_path(full, target)}"
+    root, ext = os.path.splitext(full)
+    return f"Each target's file: {root}_<target>{ext}"
+
+
+def build_option_form(parent, look, ov: OptionVars, browse_log: Callable[[], None],
+                      target: Optional[str] = None) -> None:
+    """The Probing, Alerts and Logging sections, bound to ``ov``. ``target``
+    is the target whose settings these are (Edit settings); None for the
+    defaults."""
     def probe_type(row):
         box = ttk.Combobox(row, textvariable=ov["packet_type"], values=["ICMP", "TCP", "UDP"],
                            state="readonly", width=7, style="Card.TCombobox")
@@ -201,10 +225,20 @@ def build_option_form(parent, look, ov: OptionVars, browse_log: Callable[[], Non
         return box
 
     card = section(parent, look, "Logging and webhooks")
-    setting_row(card, look, "Also log every probe to",
-                "Everything is in the history already (see Recording); this adds a plain CSV per "
-                "target, flushed as it goes: probe.csv becomes probe_<target>.csv. Rolls over at "
-                "25 MB, keeping one backup.", log_control, first=True)
+    row = setting_row(card, look, "Also log every probe to",
+                      "Everything is in the history already (see Recording); this adds a plain CSV "
+                      "per target, flushed as it goes: probe.csv becomes probe_<target>.csv. Rolls "
+                      "over at 25 MB, keeping one backup.", log_control, first=True)
+    # The whole path, as it will be opened: "probe.csv" alone doesn't say
+    # which folder, and it used to be whichever the program started in.
+    where = ttk.Label(row, style="Card.Muted.TLabel", wraplength=look.S(640), justify="left")
+    where.grid(row=2, column=0, columnspan=2, sticky="w", pady=(look.S(4), 0))
+
+    def show_where(*_a) -> None:
+        if where.winfo_exists():
+            where.configure(text=log_path_note(str(ov["log_path"].get()), target))
+    ov["log_path"].trace_add("write", show_where)
+    show_where()
     setting_row(card, look, "Webhook",
                 "An http(s) address that gets a JSON POST when an alert starts or ends. Delivery "
                 "failures show in the target's Events.", _entry(ov["webhook_url"], 30))
@@ -309,7 +343,8 @@ class EditTargetDialog(tk.Toplevel):
         scroll.pack(side="top", fill="both", expand=True)
         body = ttk.Frame(scroll.inner, padding=(S(24), 0, S(24), S(16)))
         body.pack(fill="both", expand=True)
-        build_option_form(body, look, self.ov, lambda: browse_log_into(self.ov["log_path"], self))
+        build_option_form(body, look, self.ov, lambda: browse_log_into(self.ov["log_path"], self),
+                          target=name)
         self.bind("<Escape>", lambda _e: self.destroy())
 
     def apply(self) -> None:

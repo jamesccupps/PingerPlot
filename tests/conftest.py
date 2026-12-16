@@ -29,6 +29,15 @@ def _never_the_real_settings_folder(tmp_path, monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _never_the_real_documents_folder(tmp_path, monkeypatch):
+    """The window writes a probe log named without a folder to PingerPlot in
+    Documents (settings.log_dir). Every test gets a throwaway Documents, so
+    none can leave a folder or a CSV in the real one."""
+    from pingerplot import settings
+    monkeypatch.setattr(settings, "documents_dir", lambda: tmp_path / "Documents")
+
+
+@pytest.fixture(autouse=True)
 def _no_error_log_left_behind():
     """A test that installs the error log (headless.main does) mustn't leave
     its handler or exception hooks for the next."""

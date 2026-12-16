@@ -89,6 +89,62 @@ def open_temp(tmp: Path) -> int:
     return os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
 
 
+def _xdg_documents_dir(config_home: Path, home: Path) -> "Path | None":
+    """XDG_DOCUMENTS_DIR from xdg-user-dirs' ``user-dirs.dirs``: a line
+    ``XDG_DOCUMENTS_DIR="$HOME/Documents"``, the value either under $HOME or
+    absolute (the only two forms the file allows)."""
+    try:
+        lines = (config_home / "user-dirs.dirs").read_text(encoding="utf-8").splitlines()
+    except (OSError, ValueError):
+        return None
+    for line in lines:
+        key, _, value = line.strip().partition("=")
+        value = value.strip().strip('"')
+        if key == "XDG_DOCUMENTS_DIR" and value:
+            if value.startswith("$HOME"):
+                return home / value[len("$HOME"):].lstrip("/")
+            if value.startswith("/"):
+                return Path(value)
+    return None
+
+
+def _windows_documents_dir() -> "Path | None":
+    """Windows' Documents folder, wherever it has been moved to (another
+    drive, OneDrive): CSIDL_PERSONAL, not %USERPROFILE%\\Documents."""
+    try:
+        import ctypes
+        buf = ctypes.create_unicode_buffer(260)
+        if ctypes.windll.shell32.SHGetFolderPathW(None, 5, None, 0, buf) == 0 and buf.value:
+            return Path(buf.value)
+    except (OSError, AttributeError, ValueError):
+        pass
+    return None
+
+
+def documents_dir() -> Path:
+    """The user's Documents folder."""
+    found = None
+    if sys.platform == "win32":
+        found = _windows_documents_dir()
+    elif sys.platform != "darwin":
+        base = os.environ.get("XDG_CONFIG_HOME")
+        found = _xdg_documents_dir(Path(base) if base else Path.home() / ".config", Path.home())
+    return found or Path.home() / "Documents"
+
+
+def log_dir() -> Path:
+    """Where the window writes a probe log that was named without a folder:
+    ``PingerPlot`` in Documents, where its owner will find it. The name used
+    to be opened as typed, so it landed wherever the program was started
+    from: the install folder from the Start menu, somewhere else at sign-in.
+    A portable copy keeps its logs with its settings, beside the program
+    (and so does a PINGERPLOT_DATA_DIR run), rather than leave files on the
+    PC it was plugged into."""
+    if os.environ.get("PINGERPLOT_DATA_DIR") or portable_dir() is not None:
+        return config_dir() / "logs"
+    return documents_dir() / APP_NAME
+
+
 def load() -> dict:
     """Return the saved settings, or ``{}`` if absent/unreadable/not a dict."""
     try:
