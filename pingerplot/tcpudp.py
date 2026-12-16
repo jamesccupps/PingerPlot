@@ -98,17 +98,83 @@ def _tcp_reach(err: int, rtt: float, dest_ip: str) -> PingResult:
     usable reply. Always returns a definite result, so a probed TTL is never
     silently dropped from a round (the bug this replaces).
 
-    A refusal reached the destination but is not a round trip: Windows hands
-    the socket the RST only after it has finished resending the SYN, about
-    2 s (see monitor.TCP_REFUSAL_FLOOR_MS). Reported as a connection with
-    that time, "the service is down, the box is fine" read as 0% loss and a
-    2,030 ms latency. It is its own status with no time: the host answered,
-    the check failed."""
+    A refused connection is its own status with no time: the host answered,
+    the check failed. Without :func:`_one_syn`, Windows hands the socket the
+    RST only after it has finished resending the SYN, about 2 s, and that
+    was once reported as a connection: "the service is down, the box is
+    fine" read as 0% loss and a 2,030 ms latency."""
     if err == 0:
         return PingResult(IP_SUCCESS, rtt, dest_ip, True)
     if err in _CLEAN_REACH_ERRORS:
         return PingResult(TCP_REFUSED, None, dest_ip, True)
     return PingResult(IP_REQ_TIMED_OUT, None, None, False)
+
+
+# SIO_TCP_INITIAL_RTO and its parameters, from mstcpip.h (Windows 8 and
+# later): the first retransmission timeout of a connecting socket, and how
+# many times the SYN may be resent. (UCHAR)-2 is "never resend it".
+_SIO_TCP_INITIAL_RTO = 0x98000011
+_NO_SYN_RETRANSMISSIONS = 0xFE
+_RTO_MAX_MS = 0xFFFE              # 0xFFFF is "unspecified"
+_wsa_ioctl = None                 # ws2_32.WSAIoctl, looked up on first use
+_one_syn_works: Optional[bool] = None
+
+
+class _InitialRto(ctypes.Structure):
+    _fields_ = [("Rtt", ctypes.c_ushort), ("MaxSynRetransmissions", ctypes.c_ubyte)]
+
+
+def _one_syn(sock: socket.socket, timeout_ms: int) -> bool:
+    """Make a TCP probe one SYN, answered or not, on Windows. True if it took.
+
+    By default Windows resends an unanswered SYN after about 1 s and again
+    after 2 more, and answers an RST by trying again twice, 500 ms apart,
+    before it tells the socket. A handshake that completed on a resent SYN
+    was timed from the first, so path loss read as ~1,000 ms samples rather
+    than as loss, and a closed port took ~2 s to show (measured on loopback:
+    2,053 ms; with this, 0.1 ms). With no resends and the first timeout set
+    to the probe's own, a lost SYN is a lost probe, the connection attempt
+    ends when the probe gives up (one SYN to a black hole: WSAETIMEDOUT at
+    1,502 ms for a 1,500 ms timeout), and a refusal is reported when the
+    RST arrives, still as WSAECONNREFUSED (TCP_MAXRT, the older lever,
+    turned it into a timeout). Must be set before connect().
+
+    Not Windows, or a Windows without the option: False, and the socket is
+    as it was."""
+    global _wsa_ioctl
+    if sys.platform != "win32":
+        return False
+    try:
+        if _wsa_ioctl is None:
+            from ctypes import wintypes
+            f = ctypes.WinDLL("ws2_32", use_last_error=True).WSAIoctl
+            f.argtypes = [ctypes.c_size_t, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD,
+                          ctypes.c_void_p, wintypes.DWORD, ctypes.POINTER(wintypes.DWORD),
+                          ctypes.c_void_p, ctypes.c_void_p]
+            f.restype = ctypes.c_int
+            _wsa_ioctl = f
+        params = _InitialRto(max(1, min(int(timeout_ms), _RTO_MAX_MS)), _NO_SYN_RETRANSMISSIONS)
+        returned = ctypes.c_ulong(0)
+        rc = _wsa_ioctl(sock.fileno(), _SIO_TCP_INITIAL_RTO, ctypes.byref(params),
+                        ctypes.sizeof(params), None, 0, ctypes.byref(returned), None, None)
+    except (OSError, AttributeError, ValueError) as exc:
+        log.debug("one-SYN option unavailable: %s", exc)
+        return False
+    return rc == 0
+
+
+def one_syn_supported() -> bool:
+    """Whether TCP probes here are one SYN each (see :func:`_one_syn`), so a
+    refusal is reported at once. Asked of a socket that never connects, so
+    nothing is sent; the answer is kept."""
+    global _one_syn_works
+    if _one_syn_works is None:
+        s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        try:
+            _one_syn_works = _one_syn(s, 1000)
+        finally:
+            s.close()
+    return _one_syn_works
 
 
 def is_admin() -> bool:
@@ -265,6 +331,8 @@ def probe(
         probe_sock = socket.socket(socket.AF_INET, fam)
         probe_sock.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, int(ip_ttl))
         _set_tos(probe_sock, tos)
+        if mode == "tcp":
+            _one_syn(probe_sock, timeout_ms)
         probe_sock.setblocking(False)
         if not _bind_source(probe_sock, local_ip, strict_source):
             return _NO_SOURCE
@@ -361,11 +429,12 @@ def probe_path(
     results: dict = {}
 
     def settle(ttl: int, result: PingResult) -> None:
-        # Close the hop's socket the moment its answer is in. Windows keeps
-        # resending the SYN of a connecting socket (+1 s, +3 s) whatever the
-        # router said, and one silent hop holds the round open to the TCP
-        # timeout floor: with every socket left to the end, most hops went
-        # out two or three times and the routers answered each copy.
+        # Close the hop's socket the moment its answer is in. Where _one_syn
+        # doesn't take, Windows keeps resending the SYN of a connecting
+        # socket (+1 s, +3 s) whatever the router said, and one silent hop
+        # holds the round open to the timeout: with every socket left to the
+        # end, most hops went out two or three times and the routers
+        # answered each copy.
         results[ttl] = result
         pending.discard(ttl)
         sock = senders[ttl][0]
@@ -382,6 +451,7 @@ def probe_path(
                 s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
                 s.setsockopt(socket.IPPROTO_IP, socket.IP_TTL, int(ttl))
                 _set_tos(s, tos)
+                _one_syn(s, timeout_ms)
                 s.setblocking(False)
                 if not _bind_source(s, local_ip, strict_source):
                     s.close()
