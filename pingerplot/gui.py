@@ -737,10 +737,12 @@ class App:
         live = [(n, m) for n, m in self._monitors.items() if n not in self._loaded]
         if self.tray is not None:
             running = sum(1 for _n, m in live if m.running and not m.paused)
+            paused = any(m.running and m.paused for _n, m in live)
             alerting = sum(1 for _n, m in live if m.running and m.active_alerts())
             state = "alert" if alerting else ("normal" if running else "idle")
             tip = "PingerPlot" + (f" · {alerting} alerting" if alerting else "") + (
-                f" · monitoring {running}" if running else " · not monitoring")
+                f" · monitoring {running}" if running else " · paused" if paused
+                else " · not monitoring")
             if (state, tip) != self._tray_state:
                 self._tray_state = (state, tip)
                 self.tray.set_state(state, tip)
@@ -1508,12 +1510,15 @@ class App:
     def _update_header(self) -> None:
         live = [(n, m) for n, m in self._monitors.items() if n not in self._loaded]
         running = sum(1 for _n, m in live if m.running and not m.paused)
+        paused = sum(1 for _n, m in live if m.running and m.paused)
         alerting = sum(1 for _n, m in live if m.running and m.active_alerts())
         c = self.look.c
         if alerting:
             dot, text = c["red"], f"{alerting} alerting  ·  monitoring {running}"
         elif running:
             dot, text = c["green"], f"Monitoring {running} target{'s' if running != 1 else ''}"
+        elif paused:
+            dot, text = c["text3"], "Paused"
         elif live:
             dot, text = c["text3"], "Stopped"
         else:
@@ -1595,7 +1600,7 @@ class App:
         shown = name if not target_ip or target_ip == name else f"{name}  ({target_ip})"
         self.detail_title.configure(text=shown)
         self.detail_status.configure(text=self._describe(mon, status))
-        self.pause_btn.configure(text="Resume" if mon.paused else "Pause")
+        self.pause_btn.configure(text="Resume" if (mon.running and mon.paused) else "Pause")
         self.pause_btn.state(["!disabled"] if (mon.running and not loaded) else ["disabled"])
         self.stop_btn.configure(text="Stop" if mon.running else "Start")
         self.stop_btn.state(["disabled"] if loaded else ["!disabled"])
@@ -1625,18 +1630,29 @@ class App:
             self.detail_stats.configure(text="")
         self._set_banner(mon.active_alerts())
 
+    # The engine's status lines for a target that is working. It writes one a
+    # round, so the last is still there after Stop and for up to an interval
+    # after Pause or Resume: whether a target runs is read from the monitor.
+    _WORKING = ("Monitoring", "Paused")
+    _STARTING = ("Resolving", "Tracing route")
+
     @staticmethod
     def _describe(mon: Monitor, status: str) -> str:
-        """How a monitoring target runs, in one line; the engine's own status
-        for everything else (resolving, tracing, paused, stopped and why).
-        The engine's monitoring line repeats the name and address the title
-        already shows, and the alert count the banner already shows."""
-        if not mon.running or mon.paused or not status.startswith("Monitoring"):
+        """How a monitoring target runs, in one line: "Stopped" for one the
+        user stopped, "Paused" first for a paused one. The engine's own
+        status for everything else (resolving, tracing, why it stopped
+        itself). The engine's monitoring line repeats the name and address
+        the title already shows, and the alert count the banner shows."""
+        if not mon.running:
+            return "Stopped" if status.startswith(App._WORKING + App._STARTING) else status
+        if not status.startswith(App._WORKING):
             return status
         proto = mon.packet_type.upper() + (f" port {mon.port}" if mon.packet_type != "icmp" else "")
         parts = [proto, f"every {mon.interval:g} s",
                  "destination only" if mon.final_hop_only
                  else f"{mon.route_len} hop{'s' if mon.route_len != 1 else ''}"]
+        if mon.paused:
+            parts.insert(0, "Paused")
         if mon.dscp:
             parts.append(f"DSCP {mon.dscp}")
         if mon.source_ip:
