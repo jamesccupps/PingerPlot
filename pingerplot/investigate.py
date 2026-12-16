@@ -22,6 +22,7 @@ from typing import Dict, List, Optional, Tuple
 
 from . import trouble
 from .history import Reader
+from .model import quantile
 
 
 @dataclass
@@ -413,6 +414,34 @@ def hops(reader: Reader, target: str, since: float, until: float,
     for hop in out.values():
         hop.routers.sort(key=lambda r: -r.recv)
     return [out[t] for t in sorted(out)]
+
+
+P95_MAX_S = 6 * 3600.0      # the longest range destination_p95 reads every probe of
+
+
+def destination_p95(reader: Reader, target: str, since: float, until: float) -> Optional[float]:
+    """The 95th percentile of the destination's replies over the range (the
+    target's own address answering), from every probe: the summaries keep
+    no percentiles. None for a range longer than P95_MAX_S (probes are
+    found by time alone, every target's: six hours of 25 targets is about
+    three million rows), or one the probes don't reach back over (kept 7
+    days by default, and less under the size limit): a figure from part of
+    the range would pass for all of it."""
+    if until - since > P95_MAX_S:
+        return None
+    db = reader._conn()
+    if db is None:
+        return None
+    oldest = db.execute("SELECT min(t) FROM probes").fetchone()[0]
+    first = db.execute("SELECT min(minute) FROM minutes WHERE minute >= ?",
+                       (int(since // 60),)).fetchone()[0]
+    if oldest is None or first is None or oldest > max(since, first * 60.0) + 60.0:
+        return None
+    rtts = sorted(row[0] for row in db.execute(
+        "SELECT p.rtt FROM probes p JOIN runs r ON r.id = p.run JOIN addrs a ON a.id = p.addr "
+        "WHERE p.t BETWEEN ? AND ? AND r.target = ? AND p.rtt IS NOT NULL AND a.addr = r.target_ip",
+        (since, until, target)))
+    return quantile(rtts, 0.95) if rtts else None
 
 
 @dataclass

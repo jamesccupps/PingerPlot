@@ -229,6 +229,20 @@ def test_export_runs_off_the_window_thread(page, app, tmp_path, monkeypatch):
     assert len(list(csv.reader(out.open(encoding="utf-8")))) == 1202
 
 
+def test_the_range_is_saved_as_an_html_report(page, app, tmp_path, monkeypatch):
+    out = tmp_path / "report.html"
+    shown = []
+    monkeypatch.setattr(gui_history.filedialog, "asksaveasfilename", lambda **_k: str(out))
+    monkeypatch.setattr(gui_history.messagebox, "showinfo", lambda *a, **_k: shown.append(a[1]))
+    page._save_report()
+    assert page.export_btn.instate(["disabled"]) or shown, "written off the window's thread"
+    assert _pump(app, lambda: shown)
+    assert str(out) in shown[0] and page.export_btn.cget("text") == "Export…"
+    text = out.read_text(encoding="utf-8")
+    assert "<h1>svc.example.com</h1>" in text and "Where the trouble was: Loss" in text
+    assert "<th>95th percentile</th><td>40 ms</td>" in text, "from the probes: the range is an hour"
+
+
 def test_export_streams_and_a_failed_one_leaves_no_file(tmp_path, monkeypatch):
     folder = tmp_path / "h"
     now = time.time()

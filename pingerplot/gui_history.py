@@ -17,7 +17,8 @@ forth), and the page shows:
 * Events: alerts, reroutes, DNS moves and warnings, filtered and searched.
 
 Queries run on a worker thread (a year of minutes is a lot of rows) and the
-results come back through the app's UI queue. Everything can be exported.
+results come back through the app's UI queue. Everything can be exported,
+and the range saved as one HTML report (report_html).
 """
 from __future__ import annotations
 
@@ -118,6 +119,46 @@ def sync_tree(tree, rows, shown: dict) -> None:
                 changes["open"] = opts["open"]
             tree.item(iid, **changes)
             shown[iid] = opts
+
+
+# The Hops table's columns (key, title, width, stretches, anchor), after
+# "Hop": the History page's table and the HTML report's.
+HOP_COLUMNS = (
+    ("router", "Address", 130, False, "w"), ("name", "Hostname", 220, True, "w"),
+    ("where", "Location", 130, True, "w"), ("net", "Network", 170, True, "w"),
+    ("share", "Answered", 80, False, "e"),
+    ("loss", "Loss", 60, False, "e"), ("avg", "Avg", 60, False, "e"),
+    ("min", "Best", 60, False, "e"), ("max", "Worst", 60, False, "e"),
+    ("jitter", "Jitter", 60, False, "e"))
+
+
+def hop_rows(hops: List[investigate.HopRow], where: locating.Locator, geo) -> list:
+    """The Hops table, as ``(hop, router, values)`` rows for HOP_COLUMNS: a
+    row for each hop (``router`` None), then, at a hop where more than one
+    router answered, one for each of them (busiest first). ``where``
+    places the routers; ``geo`` gives their networks."""
+    out = []
+    for hop in hops:
+        routers = hop.routers
+        first = routers[0] if routers else None
+        one = len(routers) == 1
+        label = first.addr if one else (f"{len(routers)} routers" if routers else "no reply")
+        out.append((hop, None, (
+            label, (first.name or "") if one else "",
+            where.where(first.addr, first.name, first.rtt_min, hop.ttl).text if one else "",
+            gui_hopinfo.network(first.addr, geo) if one else "",
+            f"{hop.recv:,}", f"{hop.loss_pct:.1f}%",
+            fmt_ms(first.avg) if one else "", fmt_ms(first.rtt_min) if one else "",
+            fmt_ms(first.rtt_max) if one else "", fmt_ms(first.jitter) if one else "")))
+        if len(routers) > 1:
+            total = sum(r.recv for r in routers) or 1
+            for r in routers:
+                out.append((hop, r, (
+                    r.addr, r.name or "", where.where(r.addr, r.name, r.rtt_min).text,
+                    gui_hopinfo.network(r.addr, geo),
+                    f"{r.recv / total * 100:.0f}%", "", fmt_ms(r.avg),
+                    fmt_ms(r.rtt_min), fmt_ms(r.rtt_max), fmt_ms(r.jitter))))
+    return out
 
 
 def route_colour(index: int, dark: bool) -> str:
@@ -381,13 +422,7 @@ class HistoryPage(ttk.Frame):
         return card
 
     def _build_hops(self, host):
-        card, self.hops_tree = self._table(host, (
-            ("router", "Address", 130, False, "w"), ("name", "Hostname", 220, True, "w"),
-            ("where", "Location", 130, True, "w"), ("net", "Network", 170, True, "w"),
-            ("share", "Answered", 80, False, "e"),
-            ("loss", "Loss", 60, False, "e"), ("avg", "Avg", 60, False, "e"),
-            ("min", "Best", 60, False, "e"), ("max", "Worst", 60, False, "e"),
-            ("jitter", "Jitter", 60, False, "e")), tree_col=("Hop", 70))
+        card, self.hops_tree = self._table(host, HOP_COLUMNS, tree_col=("Hop", 70))
         self.hops_tree.bind("<<TreeviewSelect>>", lambda _e: self._pick_hop())
         return card
 
@@ -692,31 +727,14 @@ class HistoryPage(ttk.Frame):
             for hop in self.data["hops"]:
                 for r in hop.routers:
                     geo.request(r.addr)
-        where = self._locator()
         rows = []
-        for hop in self.data["hops"]:
-            routers = hop.routers
-            first = routers[0] if routers else None
-            label = first.addr if len(routers) == 1 else (f"{len(routers)} routers" if routers else "no reply")
-            one = len(routers) == 1
+        for hop, router, values in hop_rows(self.data["hops"], self._locator(), geo):
             parent = f"hop{hop.ttl}"
-            rows.append((parent, "", dict(text=f"Hop {hop.ttl}", open=len(routers) > 1, values=(
-                label, (first.name or "") if one else "",
-                where.where(first.addr, first.name, first.rtt_min, hop.ttl).text if one else "",
-                gui_hopinfo.network(first.addr, geo) if one else "",
-                f"{hop.recv:,}", f"{hop.loss_pct:.1f}%",
-                fmt_ms(first.avg) if len(routers) == 1 else "",
-                fmt_ms(first.rtt_min) if len(routers) == 1 else "",
-                fmt_ms(first.rtt_max) if len(routers) == 1 else "",
-                fmt_ms(first.jitter) if len(routers) == 1 else ""))))
-            if len(routers) > 1:
-                total = sum(r.recv for r in routers) or 1
-                for r in routers:
-                    rows.append((f"{parent}/{r.addr}", parent, dict(text="", values=(
-                        r.addr, r.name or "", where.where(r.addr, r.name, r.rtt_min).text,
-                        gui_hopinfo.network(r.addr, geo),
-                        f"{r.recv / total * 100:.0f}%", "", fmt_ms(r.avg),
-                        fmt_ms(r.rtt_min), fmt_ms(r.rtt_max), fmt_ms(r.jitter)))))
+            if router is None:
+                rows.append((parent, "", dict(text=f"Hop {hop.ttl}", open=len(hop.routers) > 1,
+                                              values=values)))
+            else:
+                rows.append((f"{parent}/{router.addr}", parent, dict(text="", values=values)))
         sync_tree(tree, rows, self._shown_rows.setdefault("hops", {}))
 
     def _fill_events(self) -> None:
@@ -784,6 +802,8 @@ class HistoryPage(ttk.Frame):
     # --- export -----------------------------------------------------------------
     def _export_menu(self) -> None:
         menu = tk.Menu(self, tearoff=0)
+        menu.add_command(label="Report on this range (HTML)…", command=self._save_report)
+        menu.add_separator()
         menu.add_command(label="Events in this range (CSV)…", command=lambda: self._export("events"))
         menu.add_command(label="Minute summaries in this range (CSV)…", command=lambda: self._export("minutes"))
         menu.add_command(label="Every probe in this range (CSV)…", command=lambda: self._export("probes"))
@@ -819,6 +839,58 @@ class HistoryPage(ttk.Frame):
                 return
             post(lambda: self._exported(path, n, ""))
         threading.Thread(target=work, name="history-export", daemon=True).start()
+
+    def _save_report(self) -> None:
+        """The range shown, as one HTML file (report_html), through a Save
+        dialog as the CSV exports are. Put together from what the page
+        shows, its Hops table placed as the page places it; written off the
+        window's thread, after the destination's 95th percentile is read
+        from the probes (a few seconds, for six hours of 25 targets)."""
+        from . import report_html          # it draws with this module's chart: imported once both exist
+        d = self.data
+        if not d or not d["target"] or d["error"]:
+            return
+        stamp = time.strftime("%Y%m%d-%H%M", time.localtime(d["until"]))
+        safe = "".join(ch if ch.isalnum() or ch in ".-_" else "_" for ch in d["target"])
+        path = filedialog.asksaveasfilename(
+            parent=self, title="Save a report on this range", defaultextension=".html",
+            initialfile=f"pingerplot_{safe}_report_{stamp}.html",
+            filetypes=[("Web pages", "*.html"), ("All files", "*.*")])
+        if not path:
+            return
+        rows = hop_rows(d["hops"], self._locator(), self.app.geo)
+        verdict, hop, end = self.trouble_text(), self.hop, d.get("end")
+        self.export_btn.state(["disabled"])
+        self.export_btn.configure(text="Saving the report…")
+        post = self.app._post
+
+        def work() -> None:
+            reader = history.Reader()
+            try:
+                p95 = (investigate.destination_p95(reader, d["target"], d["since"], d["until"])
+                       if end is not None and end.destination else None)
+                report_html.save(path, report_html.render(d, rows, verdict, p95, hop))
+            except Exception as exc:  # shown to the user; the button must come back either way
+                why = str(exc) or type(exc).__name__
+                post(lambda: self._reported(path, why))
+                return
+            finally:
+                reader.close()
+            post(lambda: self._reported(path, ""))
+        threading.Thread(target=work, name="history-report", daemon=True).start()
+
+    def _reported(self, path: str, why: str) -> None:
+        try:
+            if not self.winfo_exists():
+                return
+        except tk.TclError:
+            return
+        self.export_btn.configure(text="Export…")
+        self.export_btn.state(["!disabled"])
+        if why:
+            messagebox.showerror("Report not saved", why, parent=self)
+        else:
+            messagebox.showinfo("Report saved", f"The report on this range is in\n{path}", parent=self)
 
     def _export_progress(self, n: int) -> None:
         try:
