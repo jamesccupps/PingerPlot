@@ -63,7 +63,7 @@ def _full_queue():
     srv.bind((LOOPBACK, 0))
     srv.listen(0)
     port = srv.getsockname()[1]
-    fillers, done = [], threading.Event()
+    fillers, done, room = [], threading.Event(), None
     try:
         for _ in range(4):
             c = socket.socket()
@@ -82,10 +82,13 @@ def _full_queue():
                 except OSError:
                     pass
 
-        threading.Thread(target=make_room, daemon=True).start()
+        room = threading.Thread(target=make_room, daemon=True)
+        room.start()
         yield port
     finally:
         done.set()
+        if room is not None:
+            room.join(2)     # before the listener closes under its accept()
         for c in fillers:
             c.close()
         srv.close()

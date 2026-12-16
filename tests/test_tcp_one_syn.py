@@ -71,11 +71,13 @@ def test_a_refusal_is_not_retried_into_a_slow_connection():
                 except OSError:
                     pass
 
-        threading.Thread(target=make_room, daemon=True).start()
+        room = threading.Thread(target=make_room, daemon=True)
+        room.start()
         started = time.perf_counter()
         r = tcpudp.probe(LOOPBACK, 64, 3000, "tcp", port, LOOPBACK)
         took = time.perf_counter() - started
         done.set()
+        room.join(2)     # before the listener closes under its accept()
         assert r.status == icmp.TCP_REFUSED and took < 0.25, (
             f"a refused SYN came back as {icmp.status_text(r.status)} "
             f"after {took * 1000:.0f} ms")
