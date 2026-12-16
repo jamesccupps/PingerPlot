@@ -250,6 +250,80 @@ def test_a_slow_target_still_counts_as_recording(tmp_path):
         rec.close()
 
 
+# --- when nothing was monitoring (F9) ---------------------------------------------
+
+def test_the_time_between_runs_is_not_monitored(tmp_path):
+    """Two runs an hour apart, a range from before the first to after the
+    second: the chart is to shade before, between and after."""
+    clock = Clock()
+    rec = Recorder(tmp_path, clock=clock).start()
+    for start in (T0, T0 + 2 * HOUR):
+        clock.t = start
+        run = rec.begin_run("t", "icmp", None, {})
+        rec.route(run, start, [[R1a], [DEST]])
+        rec.probe(run, start, 1, 2, DEST, 10.0, 0)
+        clock.t = start + HOUR
+        rec.end_run(run)
+    rec.close()
+    reader = Reader(tmp_path)
+    try:
+        since, until = T0 - HOUR, T0 + 4 * HOUR
+        spans = investigate.monitored(reader, "t", since, until, now=until)
+        assert spans == [(T0, T0 + HOUR), (T0 + 2 * HOUR, T0 + 3 * HOUR)]
+        assert investigate.not_monitored(spans, since, until) == [
+            (since, T0), (T0 + HOUR, T0 + 2 * HOUR), (T0 + 3 * HOUR, until)]
+        assert investigate.monitored(reader, "other", since, until, now=until) == []
+        assert investigate.not_monitored([], since, until) == [(since, until)]
+    finally:
+        reader.close()
+
+
+def test_a_run_nothing_ended_was_monitoring_until_its_record_stops(tmp_path):
+    """Killed an hour in (B1): it monitored for that hour, not until now.
+    A run that is still recording monitors until now."""
+    now = T0 + 6 * HOUR
+    clock = Clock()
+    first = Recorder(tmp_path / "h", clock=clock, program="headless").start()
+    _an_hour(first, clock, first.begin_run("t", "icmp", None, {}), T0, R2, 10.0)
+    folder = _crashed(first, tmp_path)
+    clock.t = now - HOUR
+    second = Recorder(folder, clock=clock, program="gui").start()
+    run = second.begin_run("t", "icmp", None, {})
+    _an_hour(second, clock, run, now - HOUR, R3, 20.0)
+    reader = Reader(folder)
+    try:
+        spans = investigate.monitored(reader, "t", T0, now, now=now)
+        assert spans[0] == (T0, pytest.approx(T0 + HOUR - 10)), "ends with its record"
+        assert spans[1] == (now - HOUR, now), "the run that is recording, until now"
+    finally:
+        reader.close()
+        second.end_run(run)
+        second.close()
+
+
+def test_two_programs_monitoring_at_once_is_one_span(tmp_path):
+    clock = Clock()
+    gui = Recorder(tmp_path, clock=clock, program="gui").start()
+    head = Recorder(tmp_path, clock=clock, program="headless").start()
+    a = gui.begin_run("t", "icmp", None, {})
+    clock.t = T0 + 600
+    b = head.begin_run("t", "icmp", None, {})
+    clock.t = T0 + 1200
+    gui.end_run(a)
+    clock.t = T0 + 1800
+    head.end_run(b)
+    gui.close()
+    head.close()
+    reader = Reader(tmp_path)
+    try:
+        assert investigate.monitored(reader, "t", T0 - 60, T0 + HOUR, now=T0 + HOUR) == [
+            (T0, T0 + 1800)]
+        assert investigate.monitored(reader, "t", T0 + 300, T0 + 900, now=T0 + HOUR) == [
+            (T0 + 300, T0 + 900)], "clipped to the range"
+    finally:
+        reader.close()
+
+
 # --- a destination that never answers (2026-12 review, A5) -----------------------
 
 def _silent(rec, clock, run, start, minutes=20, last_lost_every=0):

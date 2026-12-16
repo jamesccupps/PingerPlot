@@ -5,9 +5,9 @@ forth), and the page shows:
 
 * a chart of the destination's latency and loss (of the last hop that
   answers, for a destination that never did; or any hop's, picked from
-  the Hops table), with the route in use drawn as a coloured band above it
-  and reroutes and alerts marked; hovering reads out the moment under the
-  pointer;
+  the Hops table), with the route in use drawn as a coloured band above it,
+  reroutes and alerts marked and the time nothing was monitoring shaded;
+  hovering reads out the moment under the pointer;
 * Routes: every route taken, how long, and how the destination did on each,
   so the bad path stands out;
 * Hops: every router seen at each hop and how it did, so "which router" has
@@ -149,6 +149,23 @@ def draw_chart(c, ink, data: dict, dark: bool, hop: Optional[int]) -> None:
     def Y(v):
         return y_base + (y_top - y_base) * (min(v, y_max) / y_max)
 
+    # The time no run of this target was recording, shaded: left blank, it
+    # read the same as time the target answered nothing. A stretch too
+    # narrow to draw is left out, and the line breaks only across what is.
+    gaps = []
+    if data.get("monitored") is not None:
+        for a, b in investigate.not_monitored(data["monitored"], since, until):
+            xa, xb = X(a), X(b)
+            if xb - xa >= 1:
+                gaps.append((xa, xb))
+                c.create_rectangle(xa, y_top, xb, y_base, fill=ink.col["grid"], outline="")
+                if xb - xa > S(110):
+                    c.create_text((xa + xb) / 2, y_top + S(10), text="Not monitoring",
+                                  fill=ink.col["axis_text"], font=ink.font(-2))
+
+    def across(xa, xb):
+        return any(ga < xb and gb > xa for ga, gb in gaps)
+
     for frac in (0.0, 0.5, 1.0):
         y = y_base + (y_top - y_base) * frac
         c.create_line(x0, y, x1, y, fill=ink.col["grid"])
@@ -198,8 +215,9 @@ def draw_chart(c, ink, data: dict, dark: bool, hop: Optional[int]) -> None:
                                fill=ink.col["loss"], outline="")
 
     # Latency: a line through each bucket's average, broken where a bucket
-    # had no replies and where nothing was recorded in between: a stroke
-    # across hours of nothing reads as hours of steady latency.
+    # had no replies, where nothing was recorded in between and where
+    # nothing was monitoring: a stroke across hours of nothing reads as
+    # hours of steady latency.
     def stroke(seg):
         if len(seg) >= 4:
             c.create_line(seg, fill=ink.col["line"], width=max(1, S(2)), joinstyle="round")
@@ -211,13 +229,15 @@ def draw_chart(c, ink, data: dict, dark: bool, hop: Optional[int]) -> None:
     seg: List[float] = []
     last_t = None
     for p in points:
-        if p.avg is None or (last_t is not None and p.t - last_t > bucket * 1.5):
+        x = clamp(X(p.t + bucket / 2))
+        if p.avg is None or (last_t is not None and (p.t - last_t > bucket * 1.5
+                                                     or across(seg[-2], x))):
             stroke(seg)
             seg = []
         if p.avg is None:
             last_t = None
             continue
-        seg.extend((clamp(X(p.t + bucket / 2)), Y(p.avg)))
+        seg.extend((x, Y(p.avg)))
         last_t = p.t
     stroke(seg)
 
@@ -519,6 +539,7 @@ class HistoryPage(ttk.Frame):
                 data["route_index"] = {r["id"]: i for i, r in enumerate(reader.routes(target))}
                 data["events"] = [dict(e) for e in reader.events(since, until, target=target)]
                 data["runs"] = [dict(r) for r in reader.runs(target)]
+                data["monitored"] = investigate.monitored(reader, target, since, until)
         except Exception as exc:  # a locked or damaged file: say so, don't die
             data = {"targets": [], "target": target, "since": since, "until": until, "series": [],
                     "hops": [], "routes": [], "events": [], "route_index": {}, "end": None,
@@ -686,7 +707,7 @@ class HistoryPage(ttk.Frame):
         c = self.canvas
         c.delete("hover")
         d = self.data
-        if not d or not d["series"]:
+        if not d:
             return
         S, ink = self.app.s, self.app._ink()
         x0, x1 = S(52), c.winfo_width() - S(16)
@@ -694,12 +715,21 @@ class HistoryPage(ttk.Frame):
             return
         span = max(1.0, d["until"] - d["since"])
         t = d["since"] + span * (event.x - x0) / (x1 - x0)
-        half = investigate.bucket_minutes(d["since"], d["until"], SERIES_BUCKETS) * 30.0
-        p = min(d["series"], key=lambda q: abs(q.t + half - t))
-        route = next((r.id for r in d["routes"] if any(a <= t < b for a, b in r.spans)), None)
-        text = f"{_when(p.t, max(span, 86401))}  ·  {fmt_ms(p.avg)} ms  ·  {p.loss_pct:.0f}% loss"
-        if route is not None:
-            text += f"  ·  route {route}"
+        gaps = (investigate.not_monitored(d["monitored"], d["since"], d["until"])
+                if d.get("monitored") is not None else [])
+        gap = next(((a, b) for a, b in gaps if a <= t < b), None)
+        if gap is not None:
+            text = (f"Not monitoring  ·  {_when(gap[0], max(span, 86401))} to "
+                    f"{_when(gap[1], max(span, 86401))}")
+        elif not d["series"]:
+            return
+        else:
+            half = investigate.bucket_minutes(d["since"], d["until"], SERIES_BUCKETS) * 30.0
+            p = min(d["series"], key=lambda q: abs(q.t + half - t))
+            route = next((r.id for r in d["routes"] if any(a <= t < b for a, b in r.spans)), None)
+            text = f"{_when(p.t, max(span, 86401))}  ·  {fmt_ms(p.avg)} ms  ·  {p.loss_pct:.0f}% loss"
+            if route is not None:
+                text += f"  ·  route {route}"
         c.create_line(event.x, S(22), event.x, c.winfo_height() - S(24), fill=ink.col["axis_text"],
                       tags="hover")
         c.create_text(x1, S(10), text=text, anchor="e", fill=ink.col["title"], font=ink.font(-1),

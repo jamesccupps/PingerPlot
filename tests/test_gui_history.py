@@ -117,6 +117,19 @@ def test_picking_a_hop_graphs_it(page, app):
     assert all(p.avg == 2.0 for p in page.data["series"] if p.avg is not None)
 
 
+def test_the_page_knows_when_nothing_was_monitoring(page, app):
+    """Twenty minutes recorded in the last hour: the forty before them were
+    no run's, and the pointer there says so rather than read out a point."""
+    ((start, end),) = page.data["monitored"]
+    assert page.data["since"] < start < end <= page.data["until"]
+    page.canvas.configure(width=900)
+    app.root.update()
+    page._hover(type("E", (), {"x": app.s(52) + 2, "y": 100})())
+    (text,) = [page.canvas.itemcget(i, "text") for i in page.canvas.find_withtag("hover")
+               if page.canvas.type(i) == "text"]
+    assert text.startswith("Not monitoring")
+
+
 def _record_quiet(now):
     """Twenty minutes to a host that never answers pings, as the engine
     records it: a first trace out to TTL 30, then rounds to hop 2."""
@@ -292,25 +305,46 @@ class _Ink:
     font = staticmethod(lambda *_a: ("x", 9))
 
 
-def _chart(series):
-    """A 24-hour chart of ``series`` (3-minute buckets): the loss bars and
-    the latency strokes, in minutes along the time axis."""
+CHART_UNTIL = 1_800_000_000.0 - 1_800_000_000.0 % 180
+CHART_SINCE = CHART_UNTIL - 86400
+
+
+def _draw(series, monitored=None):
+    """A 24-hour chart of ``series`` ((minute, lost of 72) per 3-minute
+    bucket) on a recording canvas, and minutes along its time axis."""
     from pingerplot.investigate import Point
-    until = 1_800_000_000.0 - 1_800_000_000.0 % 180
-    since = until - 86400
-    points = [Point(since + minute * 60.0, 72, 72 - lost, None if lost == 72 else 20.0, 19.0, 25.0, 1.0)
-              for minute, lost in series]
+    points = [Point(CHART_SINCE + minute * 60.0, 72, 72 - lost, None if lost == 72 else 20.0,
+                    19.0, 25.0, 1.0) for minute, lost in series]
     canvas = _Canvas()
-    gui_history.draw_chart(canvas, _Ink, {"since": since, "until": until, "series": points,
-                                         "routes": [], "route_index": {}, "events": []}, False, None)
+    data = {"since": CHART_SINCE, "until": CHART_UNTIL, "series": points, "routes": [],
+            "route_index": {}, "events": []}
+    if monitored is not None:
+        data["monitored"] = [(CHART_SINCE + a * 60.0, CHART_SINCE + b * 60.0) for a, b in monitored]
+    gui_history.draw_chart(canvas, _Ink, data, False, None)
     per_minute = (canvas.w - 16 - 52) / 1440.0
-    bars = [((a[0] - 52) / per_minute, (a[2] - 52) / per_minute) for kind, a, kw in canvas.items
+    return canvas, lambda x: (x - 52) / per_minute
+
+
+def _chart(series, monitored=None):
+    """The loss bars and the latency strokes, in minutes along the time axis."""
+    canvas, minute = _draw(series, monitored)
+    bars = [(minute(a[0]), minute(a[2])) for kind, a, kw in canvas.items
             if kind == "rectangle" and kw.get("fill") == "loss"]
-    lines = [[(x - 52) / per_minute for x in a[0][0::2]] for kind, a, kw in canvas.items
+    lines = [[minute(x) for x in a[0][0::2]] for kind, a, kw in canvas.items
              if kind == "line" and kw.get("fill") == "line"]
-    dots = [((a[0] + a[2]) / 2 - 52) / per_minute for kind, a, kw in canvas.items
+    dots = [minute((a[0] + a[2]) / 2) for kind, a, kw in canvas.items
             if kind == "oval" and kw.get("fill") == "line"]
     return bars, lines, dots
+
+
+def _shaded(series, monitored):
+    """The not-monitoring shading: (from, to) in minutes, and its labels."""
+    canvas, minute = _draw(series, monitored)
+    shade = [(round(minute(a[0]), 1), round(minute(a[2]), 1)) for kind, a, kw in canvas.items
+             if kind == "rectangle" and kw.get("fill") == "grid" and a[1] == 46]
+    labels = [kw["text"] for kind, _a, kw in canvas.items if kind == "text"
+              and kw.get("text") == "Not monitoring"]
+    return shade, labels
 
 
 # 02:00-02:30 with one bucket lost outright, then nothing until 21:00-21:30.
@@ -338,6 +372,30 @@ def test_a_bucket_with_no_neighbors_is_a_dot():
     _bars, lines, dots = _chart([(300, 0), (600, 0), (603, 0), (900, 0)])
     assert len(lines) == 1 and len(dots) == 2
     assert dots[0] == pytest.approx(301.5, abs=0.01) and dots[1] == pytest.approx(901.5, abs=0.01)
+
+
+def test_the_time_nothing_was_monitoring_is_shaded():
+    """Two half-hour runs in a day: before, between and after them nobody was
+    monitoring, and the chart said so no differently from a quiet target."""
+    shade, labels = _shaded(TWO_HALF_HOURS, [(120, 150), (1260, 1290)])
+    assert shade == [(0, 120), (150, 1260), (1290, 1440)]
+    assert labels == ["Not monitoring"], "named where the words fit"
+    shade, _labels = _shaded(TWO_HALF_HOURS, [(0, 1440)])
+    assert shade == [], "monitored all day"
+    assert _shaded(TWO_HALF_HOURS, None) == ([], []), "nothing known of the runs: nothing shaded"
+
+
+def test_the_line_breaks_across_time_nothing_was_monitoring():
+    """A restart that leaves a gap shorter than a bucket and a half: the
+    buckets either side are neighbors, and the line ran straight across."""
+    steady = [(i * 3, 0) for i in range(480)]
+    _bars, lines, _dots = _chart(steady, [(0, 600), (603, 1440)])
+    assert len(lines) == 2
+    assert lines[0][-1] < 600 and lines[1][0] > 603
+    # Too narrow to draw (a minute is under a pixel here): not shaded, not broken.
+    _bars, lines, _dots = _chart(steady, [(0, 600), (601, 1440)])
+    assert len(lines) == 1
+    assert _shaded(steady, [(0, 600), (601, 1440)])[0] == []
 
 
 def test_an_unbroken_record_is_one_line_and_bars_side_by_side():

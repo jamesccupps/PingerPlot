@@ -349,9 +349,63 @@ def segment_end(reader: Reader, seg, now: float) -> float:
     ends = [t for t in (seg["next_start"], seg["run_ended"]) if t is not None]
     if ends:
         return max(seg["start"], min(ends))
-    grace = _live_grace(seg["options"])
-    recorded = reader.recorded_until(seg["run"], seg["run_started"], now - grace)
-    return now if now - recorded <= grace else max(seg["start"], recorded)
+    return max(seg["start"], _open_run_end(reader, seg["run"], seg["run_started"], seg["options"], now))
+
+
+def _open_run_end(reader: Reader, run: int, started: float, options: Optional[str],
+                  now: float) -> float:
+    """Where a run nothing ended stops: now, while it is still recording,
+    else the end of what it recorded."""
+    grace = _live_grace(options)
+    recorded = reader.recorded_until(run, started, now - grace)
+    return now if now - recorded <= grace else max(started, recorded)
+
+
+def monitored(reader: Reader, target: str, since: float, until: float,
+              now: Optional[float] = None) -> List[Tuple[float, float]]:
+    """When some run of ``target`` was recording within the range, as
+    (start, end) spans in time order, overlaps merged (the window and the
+    headless runner can both run one). Everything else in the range is time
+    nobody was monitoring: no line belongs across it, and a chart that
+    leaves it blank looks the same as a target that answered nothing.
+
+    A run ends where it said it did; one nothing ended (the program
+    crashed, Windows restarted under it) where its record does, unless it
+    is still recording (segment_end's rule). Its end is never made up."""
+    import time as _time
+    now = _time.time() if now is None else now
+    spans = []
+    for run in reader.runs(target):
+        start = run["started"]
+        if start >= until:
+            break                    # in time order: the rest began later still
+        end = run["ended"]
+        if end is None:
+            end = _open_run_end(reader, run["id"], start, run["options"], now)
+        start, end = max(start, since), min(end, until)
+        if end > start:
+            spans.append((start, end))
+    merged: List[Tuple[float, float]] = []
+    for start, end in sorted(spans):
+        if merged and start <= merged[-1][1]:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], end))
+        else:
+            merged.append((start, end))
+    return merged
+
+
+def not_monitored(spans: List[Tuple[float, float]], since: float,
+                  until: float) -> List[Tuple[float, float]]:
+    """The rest of the range: before the first span, between spans, after
+    the last (``spans`` as monitored() returns them)."""
+    out, at = [], since
+    for start, end in spans:
+        if start > at:
+            out.append((at, start))
+        at = max(at, end)
+    if at < until:
+        out.append((at, until))
+    return out
 
 
 def routes(reader: Reader, target: str, since: float, until: float,
