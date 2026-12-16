@@ -1361,3 +1361,25 @@ def test_a_readers_query_can_be_stopped_from_another_thread(tmp_path):
         stop()                                       # closed meanwhile: nothing to stop
     finally:
         reader.close()
+
+
+def test_each_routers_jitter_is_its_own(tmp_path):
+    """Two steady routers taking turns at one hop, 10 and 30 ms: each showed
+    20 ms of jitter, the difference between them."""
+    from pingerplot import investigate
+    clock = Clock()
+    rec = _rec(tmp_path, clock)
+    run = rec.begin_run("t", "icmp", None, {})
+    for i in range(120):
+        addr, rtt = (("198.51.100.1", 10.0), ("198.51.100.2", 30.0))[i % 2]
+        rec.probe(run, T0 + i * 2.5, i, 5, addr, rtt + (i % 4) * 0.5, 0)
+    clock.t = T0 + 600
+    rec.end_run(run)
+    rec.close()
+    r = Reader(tmp_path)
+    try:
+        (hop,) = investigate.hops(r, "t", T0, T0 + 600)
+        assert sorted((x.addr, x.jitter) for x in hop.routers) == [
+            ("198.51.100.1", 1.0), ("198.51.100.2", 1.0)]
+    finally:
+        r.close()

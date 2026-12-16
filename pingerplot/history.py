@@ -706,7 +706,7 @@ class Recorder:
         # ids in the file: a row made in a transaction that failed isn't
         # there afterwards, and its id goes to the next one made.
         minutes: Dict[Tuple[int, int, int, str], _Minute] = {}
-        last_rtt: Dict[Tuple[int, int], float] = {}
+        last_rtt: Dict[Tuple[int, int, str], float] = {}   # (handle, ttl, router): its last reply
         names: Dict[str, str] = {}         # router names not on disk yet
         flushed: set = set()               # minutes the transaction in progress wrote
         finished: List[int] = []           # runs whose end it wrote
@@ -946,11 +946,15 @@ class Recorder:
                 m.rtt_sum += rtt
                 m.rtt_min = rtt if m.rtt_min is None else min(m.rtt_min, rtt)
                 m.rtt_max = rtt if m.rtt_max is None else max(m.rtt_max, rtt)
-                prev = last_rtt.get((handle, ttl))
+                # Each router's jitter from its own replies: keyed by hop
+                # alone, two steady routers taking turns (10 and 30 ms) each
+                # showed the 20 ms between them.
+                router = (handle, ttl, addr or "")
+                prev = last_rtt.get(router)
                 if prev is not None:
                     m.jit_sum += abs(rtt - prev)
                     m.jit_n += 1
-                last_rtt[(handle, ttl)] = rtt
+                last_rtt[router] = rtt
 
         def release(items: Iterable[tuple]) -> None:
             # Nobody may be left waiting on a write that won't happen.
