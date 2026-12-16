@@ -110,6 +110,23 @@ def test_the_table_says_so_when_the_destination_never_answered():
         m.shutdown()
 
 
+def test_the_last_router_is_given_no_destination_mos():
+    """A destination that never answered leaves the last router that does
+    as the last row. Its MOS isn't the destination's, and the window's Copy
+    report would put "destination MOS 4.40 (Excellent)" in a ticket about a
+    host that was down."""
+    m = _monitor(reached=False)
+    try:
+        assert "MOS" not in "\n".join(headless.format_report("t", m))
+    finally:
+        m.shutdown()
+    m = _monitor()
+    try:
+        assert "destination MOS" in "\n".join(headless.format_report("t", m))
+    finally:
+        m.shutdown()
+
+
 def test_a_hop_with_no_data_prints_a_dash_not_a_crash():
     m = Monitor()
     m.target_input = "x"

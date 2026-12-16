@@ -412,7 +412,7 @@ def format_report(name: str, monitor: Monitor) -> List[str]:
             f"{_num(r['worst'])} {_num(r['jitter'])}  {r['hostname']}"
         )
     dest = rows[-1] if rows else None
-    if dest and dest["mos"] is not None:
+    if dest and dest["mos"] is not None and monitor.reached_target:   # not the last router's
         lines.append(f"  destination MOS {dest['mos']:.2f} ({mos_label(dest['mos'])})")
     elif not rows:
         lines.append("  (no hops - nothing answered)")

@@ -11,6 +11,7 @@ the option forms in gui_settings.
 from __future__ import annotations
 
 import csv
+import datetime
 import ipaddress
 import json
 import os
@@ -27,7 +28,7 @@ from typing import Dict, List, Optional, Tuple
 
 from . import __version__, appicon, compare as cmpmod, errorlog, geoip, history, icmp, settings
 from . import theme as themes, tkthreads, tray as traymod, updater, winplatform, xdg
-from . import gui_hopinfo, gui_recording, investigate, locating, trouble
+from . import gui_hopinfo, gui_recording, headless, investigate, locating, trouble
 from .gui_charts import (BAD_MS, WARN_MS, Ink, clock, draw_graph, draw_map, draw_timeline, fmt_ms,
                          fmt_span, row_tag)
 from .gui_history import HistoryPage
@@ -164,6 +165,51 @@ def gathered_note(notes: Dict[str, Tuple[str, str]]) -> Tuple[str, str, str]:
         return f"{len(cleared)} targets back to normal", _name_some(cleared, 220), cleared[0]
     return (f"{len(alerting)} alerting, {len(cleared)} back to normal",
             f"Alerting: {_name_some(alerting)}. Back to normal: {_name_some(cleared)}.", alerting[0])
+
+
+def _report_time(t: float, since: Optional[float] = None) -> str:
+    """A date and time for a report; the time alone when ``since`` was the
+    same day."""
+    try:
+        same_day = since is not None and time.localtime(t)[:3] == time.localtime(since)[:3]
+        return time.strftime("%H:%M:%S" if same_day else "%Y-%m-%d %H:%M:%S", time.localtime(t))
+    except (OverflowError, OSError, ValueError):
+        return "?"
+
+
+def report_text(name: str, mon: Monitor, verdict: str, state: str = "",
+                now: Optional[float] = None) -> str:
+    """One target as plain text, ready to paste into a ticket to an ISP: when
+    it was copied and what the numbers cover, the headless runner's
+    mtr-style table, whether the destination answers, and where the trouble
+    is as the Map says (``verdict``). ``state``: "Stopped", "Paused" or the
+    like, for numbers that don't run up to now. Nothing the table doesn't
+    show: no other target, log path or webhook."""
+    now = time.time() if now is None else now
+    stamp = datetime.datetime.fromtimestamp(now).astimezone().isoformat(sep=" ", timespec="seconds")
+    lines = [f"PingerPlot {__version__} report on {name}, copied {stamp}"]
+    info = mon.run_summary()
+    start, end = info["window_start"], info["window_end"]
+    if start and end:
+        lines.append(f"Covers up to {info['samples']} probes a hop, sent {_report_time(start)} "
+                     f"to {_report_time(end, start)} ({fmt_span(end - start)}).")
+    if state:
+        lines.append(f"{state}.")
+    if mon.final_hop_only:
+        lines.append("Destination only: the route isn't traced, so hop 1 is the destination.")
+    table = headless.format_report(name, mon)
+    while table and not table[0]:
+        table = table[1:]
+    lines += [""] + table + [""]
+    if mon.reached_target:
+        lines.append("The destination answers.")
+    elif mon.final_hop_only:
+        lines.append("The destination doesn't answer.")
+    else:
+        lines.append("The destination doesn't answer: the last row is the last router that does.")
+    if verdict:
+        lines.append(verdict)
+    return "\n".join(lines) + "\n"
 
 
 class App:
@@ -1188,6 +1234,8 @@ class App:
 
     def _header_menu(self, button) -> None:
         m = self._menu(self.root)
+        m.add_command(label="Copy report", command=self._copy_report,
+                      state="normal" if self.monitor.snapshot()[0] else "disabled")
         m.add_command(label="Export hops as CSV…", command=self._export)
         m.add_command(label="Save session…", command=self._save_session)
         m.add_command(label="Open a saved session…", command=self._load_session)
@@ -1547,6 +1595,22 @@ class App:
         errorlog.note(f"{len(self._monitors)} target(s) resumed")
 
     # --- export, sessions, comparison ------------------------------------------
+    def _copy_report(self) -> None:
+        """The ⋯ menu's Copy report: the selected target as text, for a
+        ticket. The headless runner had this table; the window had no way to
+        get it."""
+        name, mon = self._active, self._active_monitor()
+        views = mon.snapshot()[0] if mon is not None else []
+        if not views:
+            self._note("No hop data to report yet")
+            return
+        loaded = name in self._loaded
+        _rows, verdict = self._where_trouble(views, self._locator(name, views), mon.reached_target)
+        state = ("From a saved session" if loaded else "Stopped" if not mon.running
+                 else "Paused" if mon.paused else "")
+        self._clip(report_text((mon.target_input or name) if loaded else name, mon, verdict, state))
+        self._note(f"Copied the report on {name}")
+
     def _export(self) -> None:
         views, _status, target_ip, target_input = self.monitor.snapshot()
         if not views:
@@ -2107,7 +2171,20 @@ class App:
         destination has answered (the hops end at the last router that did)."""
         tree = self.trouble_tree
         tree.delete(*tree.get_children())
-        where = where or self._locator(views=views)
+        rows, verdict = self._where_trouble(views, where or self._locator(views=views), reached)
+        self.trouble_label.configure(
+            text=verdict or "Where the trouble is shows once hops have answered.")
+        for r in rows[:8]:
+            hops = ", ".join(str(t) for t in r.ttls)
+            tree.insert("", "end", values=(
+                r.place, f"hop{'s' if len(r.ttls) > 1 else ''} {hops}",
+                f"+{r.delay_added:.0f} ms" if r.delay_added >= 0.5 else "",
+                f"{r.loss_starts:.0f}%" if r.loss_starts >= 0.5 else ""))
+
+    def _where_trouble(self, views, where: locating.Locator, reached: bool = True):
+        """The Map's places, ranked, and its one-line verdict, with the router
+        other targets lose packets at too when there is one: ``(rows,
+        verdict)``. Copy report says the same as the Map."""
         def place(v):
             w = where.view(v)
             return w.text, w.point
@@ -2118,14 +2195,7 @@ class App:
         mine = next((s for s in found if self._active in s.targets), None)
         if verdict and mine is not None:
             verdict = f"{verdict} {mine.says(total)}"
-        self.trouble_label.configure(
-            text=verdict or "Where the trouble is shows once hops have answered.")
-        for r in rows[:8]:
-            hops = ", ".join(str(t) for t in r.ttls)
-            tree.insert("", "end", values=(
-                r.place, f"hop{'s' if len(r.ttls) > 1 else ''} {hops}",
-                f"+{r.delay_added:.0f} ms" if r.delay_added >= 0.5 else "",
-                f"{r.loss_starts:.0f}%" if r.loss_starts >= 0.5 else ""))
+        return rows, verdict
 
     SHARED_EVERY = 10.0       # seconds between comparing every target's path
 
