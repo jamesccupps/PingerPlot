@@ -86,7 +86,9 @@ def _view(ttl, address):
                    loss_pct=0.0, current=4.0, avg=4.0, best=4.0, worst=4.0, jitter=0.1)
 
 
-def test_the_address_column_widens_for_ipv6_and_back(app):
+def test_the_address_column_widens_for_ipv6_and_back(app, monkeypatch):
+    table = [2000]
+    monkeypatch.setattr(app.tree, "winfo_width", lambda: table[0])
     app._monitors["2001:db8::9"] = Monitor()
     app._active = "2001:db8::9"
     try:
@@ -94,6 +96,12 @@ def test_the_address_column_widens_for_ipv6_and_back(app):
         app._update_table([_view(1, "192.0.2.1"), _view(2, LONG)])
         wide = int(app.tree.column("address", "width"))
         assert wide > base and wide >= app._text_px(LONG)
+        # Narrow: never so wide that the numbers go out of sight.
+        others = sum(app.s(gui.TEXT_MIN.get(k, w)) for k, _t, w, _a in gui.COLUMNS if k != "address")
+        table[0] = others + base + 40
+        app._update_table([_view(1, "192.0.2.1"), _view(2, LONG)])
+        assert base <= int(app.tree.column("address", "width")) <= base + 40
+        table[0] = 2000
         app._update_table([_view(1, "192.0.2.1")])
         assert int(app.tree.column("address", "width")) == base
     finally:

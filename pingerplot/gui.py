@@ -736,6 +736,7 @@ class App:
         self._fit_hops = fit_columns(self.tree, {key: (S(width), S(TEXT_MIN[key]))
                                                  for key, _t, width, _a in COLUMNS if key in TEXT_MIN})
         self._address_width = S(ADDRESS_WIDTH)
+        self._address_texts: tuple = ()        # (the long addresses, the table's width) fitted to
         self.tree.bind("<ButtonRelease-1>", self._on_user_select)
         self.tree.bind("<KeyRelease-Up>", self._on_user_select)
         self.tree.bind("<KeyRelease-Down>", self._on_user_select)
@@ -2251,7 +2252,7 @@ class App:
             else:
                 self.tree.insert("", "end", iid=iid, values=values, tags=(tag,))
         self._last_ttl = last_ttl
-        self._fit_address(max((v.address or "" for v in views), key=len, default=""))
+        self._fit_address({v.address for v in views if v.address})
         if not self._pinned and last_ttl is not None:
             self._selected_ttl = last_ttl
             if self.tree.exists(str(last_ttl)):
@@ -2261,14 +2262,26 @@ class App:
         """How wide ``text`` is in a table's font, in screen pixels."""
         return int(self.root.tk.call("font", "measure", self.look.font(), text))
 
-    def _fit_address(self, longest: str) -> None:
-        """The Address column, as wide as the longest address in it: IPv6
+    def _fit_address(self, addresses) -> None:
+        """The Address column, as wide as the widest address in it: IPv6
         ones run to 39 characters, and the width that holds IPv4's 15 cut
-        them off. Back to that width when they're gone; the text columns
-        give up the room (fit_columns), never the numbers."""
-        need = self.s(ADDRESS_WIDTH)
-        if len(longest) > 15:
-            need = max(need, self._text_px(longest) + self.s(16))
+        them off. Measured, each of them: the font is proportional, and the
+        longest isn't the widest (ffff is narrower than 8888). The text
+        columns give up the room (fit_columns), but never so much that the
+        numbers go out of sight: in a window too narrow for that, the
+        addresses are cut off as the names are. Back to the IPv4 width when
+        they're gone."""
+        addresses = frozenset(a for a in addresses if len(a) > 15)
+        table = self.tree.winfo_width()
+        if (addresses, table) == self._address_texts:
+            return
+        self._address_texts = (addresses, table)
+        base = self.s(ADDRESS_WIDTH)
+        need = max([base] + [self._text_px(a) + self.s(16) for a in addresses])
+        if need > base:
+            others = sum(self.s(TEXT_MIN.get(key, width)) for key, _t, width, _a in COLUMNS
+                         if key != "address")
+            need = max(base, min(need, table - others - 4))
         if need != self._address_width:
             self._address_width = need
             self.tree.column("address", width=need)
