@@ -1441,8 +1441,13 @@ class Recorder:
             size = {}
             for table, _col in _CAP_TABLES:
                 # Rows are appended in time order and deleted from the oldest:
-                # the rowid span counts them without reading them all.
-                lo, hi = db.execute(f"SELECT min(rowid), max(rowid) FROM {table}").fetchone()
+                # the rowid span counts them without reading them all. Two
+                # statements: SQLite answers a lone min() or max() of the rowid
+                # from the ends of the table's b-tree, but asked for both at
+                # once it reads every row: 1.5 s a pass on a 2 GB file of
+                # 23.6 million minutes.
+                lo = db.execute(f"SELECT min(rowid) FROM {table}").fetchone()[0]
+                hi = db.execute(f"SELECT max(rowid) FROM {table}").fetchone()[0]
                 size[table] = 0 if lo is None else (hi - lo + 1) * _ROW_BYTES[table]
             for table, col in sorted(_CAP_TABLES, key=lambda tc: -size[tc[0]]):
                 if not size[table]:

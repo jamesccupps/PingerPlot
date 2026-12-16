@@ -228,6 +228,34 @@ def test_the_size_cap_trims_what_takes_the_most_room(tmp_path):
         db.close()
 
 
+def test_the_size_limit_counts_rows_without_reading_them(tmp_path):
+    """The rowid span was asked for as min() and max() in one statement,
+    which SQLite answers by reading every row: 2 s for 23.6 million minutes,
+    for each table, at every pass of the size limit. Each statement that
+    reads a span must take a few steps of SQLite's machine, not one a row."""
+    db, _summaries = _summaries_and_some_probes(tmp_path, days=3, probe_days=1)
+    spans = []
+    db.set_trace_callback(lambda sql: spans.append(sql) if "rowid)" in sql else None)
+    try:
+        assert Recorder(tmp_path, clock=Clock())._cap(db, Recorder.used_bytes(db) - 4096)
+        db.set_trace_callback(None)
+        assert spans, "the size limit weighed the tables"
+        rows = db.execute("SELECT count(*) FROM minutes").fetchone()[0]
+        assert rows > 30_000
+        for sql in set(spans):
+            steps = [0]
+
+            def count():
+                steps[0] += 100
+                return 0
+            db.set_progress_handler(count, 100)
+            db.execute(sql).fetchall()
+            db.set_progress_handler(None, 0)
+            assert steps[0] < 1000, f"{sql}: {steps[0]} steps for {rows:,} minutes"
+    finally:
+        db.close()
+
+
 def test_the_size_limit_says_once_what_it_deletes(tmp_path):
     """Settings said 7 days of probes while the limit kept 2.5: nothing told."""
     rec = Recorder(tmp_path, clock=Clock(), options={"probe_days": 7}).start()
