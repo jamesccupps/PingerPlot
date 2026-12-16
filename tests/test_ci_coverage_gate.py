@@ -32,3 +32,17 @@ def test_kernel_receive_timestamps_are_in_use():
     this is None the timing fix is inert there and the busy-thread live test is
     measuring the user-space clock."""
     assert icmp_posix._SO_TIMESTAMPNS is not None
+
+
+@pytest.mark.skipif(not ON_CI_LINUX, reason="only meaningful on the CI Linux legs")
+def test_the_live_icmpv6_tests_are_not_silently_skipped():
+    """The IPv6 backend's live tests (tests/test_icmp6_posix.py) need an
+    ICMPv6 datagram socket bound to ::1. Nothing else here has a real IPv6
+    path, so if a runner image ever lost IPv6 on loopback they would all
+    skip and the build stay green."""
+    import socket
+    s = socket.socket(socket.AF_INET6, socket.SOCK_DGRAM, icmp_posix.IPPROTO_ICMPV6)
+    try:
+        s.bind(("::1", 0))
+    finally:
+        s.close()
