@@ -11,9 +11,11 @@ the option forms in gui_settings.
 from __future__ import annotations
 
 import csv
+import ipaddress
 import json
 import os
 import queue
+import re
 import sys
 import threading
 import time
@@ -21,7 +23,7 @@ import tkinter as tk
 import urllib.parse
 import webbrowser
 from tkinter import filedialog, messagebox, ttk
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from . import __version__, appicon, compare as cmpmod, errorlog, geoip, history, icmp, settings
 from . import theme as themes, tkthreads, tray as traymod, updater, winplatform, xdg
@@ -88,6 +90,49 @@ def _short_reason(status: str) -> str:
         if status.startswith(start):
             return short
     return status.split(". ", 1)[0].rstrip(".")
+
+
+ADD_HINT = "A host name or IP address. Ctrl+N comes back here."
+NOT_A_HOST = ("That isn't a host name or IP address. Type a name like example.net or an address "
+              "like 192.0.2.1.")
+# What a host name is made of: letters and digits in any script (an
+# internationalized name), "-", and "_" (service and Windows machine names).
+_HOST = re.compile(r"[\w-]+(\.[\w-]+)*\.?")
+
+
+def target_from(text: str) -> Tuple[str, str]:
+    """What the Add box's text names: ``(host, "")``, or ``("", why not)``.
+
+    Whatever is pasted, the host is what gets probed: out of a URL
+    (``https://example.net/status`` used to become a card that said "Cannot
+    resolve"), without a ``:port`` or a path, and in lower case, so
+    ``Example.net`` beside ``example.net`` isn't the same host probed twice.
+    Each typo stayed in History's target list for up to a year. The reason
+    never repeats the text: a pasted URL can carry a password or a token."""
+    text = text.strip()
+    if not text:
+        return "", "Type a host name or IP address first."
+    if "://" in text:
+        try:
+            host = urllib.parse.urlsplit(text).hostname or ""
+        except ValueError:
+            return "", NOT_A_HOST
+    else:
+        host = re.split(r"[/?#]", text, maxsplit=1)[0]
+        name, colon, port = host.rpartition(":")
+        if colon and port.isdigit() and ":" not in name:
+            host = name
+    host = host.strip().lower()
+    if ":" in host:
+        try:
+            ipaddress.IPv6Address(host.partition("]")[0].lstrip("["))
+        except ValueError:
+            return "", NOT_A_HOST
+        return "", "That's an IPv6 address. PingerPlot probes over IPv4 only."
+    if (len(host) > 253 or not _HOST.fullmatch(host) or max(map(len, host.split("."))) > 63
+            or not any(c.isalnum() for c in host)):
+        return "", NOT_A_HOST
+    return host, ""
 
 
 class App:
@@ -411,8 +456,12 @@ class App:
         self.add_entry.bind("<Return>", lambda _e: self._start())
         ttk.Button(add, text="Add", style="Accent.TButton", command=self._start).pack(
             side="left", padx=(S(8), 0))
-        ttk.Label(parent, text="A host name or IP address. Ctrl+N comes back here.",
-                  style="Faint.TLabel").pack(side="top", anchor="w", pady=(S(4), 0))
+        # The hint, or why the last entry was refused, until the box changes.
+        self.add_hint = ttk.Label(parent, text=ADD_HINT, style="Faint.TLabel", justify="left",
+                                  wraplength=S(260))
+        self.add_hint.pack(side="top", anchor="w", pady=(S(4), 0))
+        add.bind("<Configure>", lambda e: self.add_hint.configure(wraplength=max(S(120), e.width)))
+        self.target_var.trace_add("write", lambda *_a: self._add_problem(""))
 
         caption = ttk.Frame(parent)
         caption.pack(side="top", fill="x", pady=(S(16), S(6)))
@@ -815,6 +864,13 @@ class App:
             messagebox.showwarning("Check the settings", str(exc))
             return None
 
+    def _add_problem(self, why: str) -> None:
+        """Under the Add box: why an entry was refused, or the hint again."""
+        if why:
+            self.add_hint.configure(text=why, style="Red.TLabel")
+        elif self.add_hint.cget("text") != ADD_HINT:
+            self.add_hint.configure(text=ADD_HINT, style="Faint.TLabel")
+
     def _focus_add(self) -> None:
         self.nav.select("targets", notify=True)
         self.add_entry.focus_set()
@@ -840,14 +896,27 @@ class App:
         a new one gets the Settings page's defaults. With ``options`` (Edit
         settings, a restored session) it (re)starts with exactly those."""
         from_box = target is None
-        target = (self.target_var.get() if target is None else target).strip()
-        if not target:
-            messagebox.showwarning("No target", "Enter a host name or IP address.")
-            return
+        if from_box:
+            target, problem = target_from(self.target_var.get())
+            self._add_problem(problem)
+            if problem:
+                return
+            # Already in the list, however it's spelled there (a list from an
+            # older version can hold Example.net): that card, not a second
+            # one probing the same host.
+            target = next((n for n in self._monitors
+                           if n not in self._loaded and n.lower() == target), target)
+        else:
+            target = target.strip()
+            if not target:
+                return
         mon = self._monitors.get(target)
         if options is None:
             if mon is not None and target not in self._loaded:
                 if mon.running:
+                    if from_box:
+                        self.target_var.set("")
+                        self._note(f"{target} is already in the list")
                     self._activate(target)
                     return
                 options = mon.start_options()
