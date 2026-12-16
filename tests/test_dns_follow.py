@@ -52,7 +52,7 @@ def _route_to(addr):
 
 def test_round_robin_rotation_is_not_a_move(monkeypatch):
     m = _monitor(monkeypatch)
-    monkeypatch.setattr(monitor_mod, "_addresses_of", lambda name: [OTHER, OLD])
+    monkeypatch.setattr(monitor_mod, "_addresses_of", lambda name, *_: [OTHER, OLD])
     assert _lookup(m) == 3
     assert m.target_ip == OLD and _events(m) == []
     m.shutdown()
@@ -75,7 +75,7 @@ def test_a_move_is_logged_followed_and_recorded_as_a_new_run(tmp_path, monkeypat
     rec = Recorder(tmp_path).start()
     m = _monitor(monkeypatch, recorder=rec)
     _hops(m, answering=False)       # the old address has stopped answering
-    monkeypatch.setattr(monitor_mod, "_addresses_of", lambda name: [NEW, OTHER])
+    monkeypatch.setattr(monitor_mod, "_addresses_of", lambda name, *_: [NEW, OTHER])
     monkeypatch.setattr(m, "_do_probe", _route_to(NEW))
 
     route_len = _lookup(m)
@@ -96,12 +96,12 @@ def test_a_move_is_logged_followed_and_recorded_as_a_new_run(tmp_path, monkeypat
 def test_a_failing_lookup_warns_once_and_says_when_it_recovers(monkeypatch):
     m = _monitor(monkeypatch)
 
-    def fails(name):
+    def fails(name, *_):
         raise OSError(11002, "temporary failure in name resolution")
     monkeypatch.setattr(monitor_mod, "_addresses_of", fails)
     for _ in range(3):
         assert _lookup(m) == 3
-    monkeypatch.setattr(monitor_mod, "_addresses_of", lambda name: [OLD])
+    monkeypatch.setattr(monitor_mod, "_addresses_of", lambda name, *_: [OLD])
     _lookup(m)
     kinds = [k for k, _ in _events(m)]
     m.shutdown()
@@ -112,7 +112,7 @@ def test_a_failing_lookup_warns_once_and_says_when_it_recovers(monkeypatch):
 def test_an_address_target_is_never_looked_up(monkeypatch):
     m = _monitor(monkeypatch, target=OLD)
     monkeypatch.setattr(monitor_mod, "_addresses_of",
-                        lambda name: (_ for _ in ()).throw(AssertionError("looked up")))
+                        lambda name, *_: (_ for _ in ()).throw(AssertionError("looked up")))
     assert _lookup(m) == 3
     m.shutdown()
 
@@ -134,7 +134,7 @@ def test_a_pooled_name_is_not_followed_while_its_address_answers(monkeypatch):
     m = _monitor(monkeypatch)
     _hops(m, answering=True)
     answers = iter([[NEW, OTHER], [OTHER], [NEW]])
-    monkeypatch.setattr(monitor_mod, "_addresses_of", lambda name: next(answers))
+    monkeypatch.setattr(monitor_mod, "_addresses_of", lambda name, *_: next(answers))
     for _ in range(3):
         assert _lookup(m) == 3
     assert m.target_ip == OLD and len(m._hops) == 3, "nothing was reset"
@@ -146,7 +146,7 @@ def test_a_pooled_name_is_not_followed_while_its_address_answers(monkeypatch):
 def test_it_is_followed_after_an_hour_out_of_the_answers(monkeypatch):
     m = _monitor(monkeypatch)
     _hops(m, answering=True)
-    monkeypatch.setattr(monitor_mod, "_addresses_of", lambda name: [NEW])
+    monkeypatch.setattr(monitor_mod, "_addresses_of", lambda name, *_: [NEW])
     monkeypatch.setattr(m, "_do_probe", _route_to(NEW))
     assert _lookup(m) == 3 and m.target_ip == OLD
     m._dns_absent_since -= monitor_mod.DNS_FOLLOW_AFTER_S     # an hour of lookups without it
@@ -158,7 +158,7 @@ def test_an_address_that_comes_back_into_the_answers_restarts_the_hour(monkeypat
     m = _monitor(monkeypatch)
     _hops(m, answering=True)
     answers = iter([[NEW], [NEW, OLD], [NEW]])
-    monkeypatch.setattr(monitor_mod, "_addresses_of", lambda name: next(answers))
+    monkeypatch.setattr(monitor_mod, "_addresses_of", lambda name, *_: next(answers))
     _lookup(m)
     first = m._dns_absent_since
     _lookup(m)

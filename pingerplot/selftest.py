@@ -30,7 +30,7 @@ def _print_table(views):
 
 def main() -> int:
     ap = argparse.ArgumentParser(description="Headless PingerPlot trace/monitor.")
-    ap.add_argument("target", help="hostname or IPv4 address")
+    ap.add_argument("target", help="hostname or IP address")
     ap.add_argument("--rounds", type=int, default=3, help="monitor rounds to run (default 3)")
     ap.add_argument("--interval", type=float, default=1.0, help="seconds between rounds")
     ap.add_argument("--max-hops", type=int, default=30)

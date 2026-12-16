@@ -68,7 +68,7 @@ def pretend_network(monkeypatch):
             return icmp.PingResult(icmp.IP_SUCCESS, 20.0, "192.0.2.1", True)
         return icmp.PingResult(icmp.IP_TTL_EXPIRED_TRANSIT, 5.0 * ttl, f"198.51.100.{ttl}", False)
     monkeypatch.setattr(monitor.icmp, "ping", ping)
-    monkeypatch.setattr(monitor.socket, "gethostbyname", lambda name: "192.0.2.1")
+    monkeypatch.setattr(monitor, "_addresses_of", lambda *_a: ["192.0.2.1"])
     monkeypatch.setattr(monitor.tcpudp, "local_ip_for", lambda ip: "192.0.2.10")
 
 

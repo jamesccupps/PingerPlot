@@ -45,6 +45,7 @@ SAMPLE_CONFIG = {
         "packet_type": "icmp",
         "dscp": 0,
         "source_ip": "",
+        "ip_version": "auto",
         "resolve_names": True,
         "final_hop_only": False,
         "share_hops": True,
@@ -112,6 +113,9 @@ def _target_options(defaults: dict, target_cfg: dict) -> Tuple[str, dict]:
         port=int(opts.get("port", 443)),
         dscp=int(opts.get("dscp", 0)),
         source_ip=str(opts.get("source_ip", "")),
+        # auto, ipv4 or ipv6 (4 and 6 too): checked by Monitor.start, which
+        # refuses anything else, so the target is skipped with the reason.
+        ip_version=str(opts.get("ip_version", "auto")),
         log_path=str(opts.get("log_path", "")),
         alert_enabled=_flag(opts, "alert_enabled", True),
         alert_loss_pct=float(opts.get("alert_loss_pct", 20)),

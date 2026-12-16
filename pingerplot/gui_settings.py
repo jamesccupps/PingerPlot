@@ -37,6 +37,7 @@ FIELDS = (
     ("send_delay_ms", "str", "0", "send_delay_ms"),
     ("dscp", "str", "0", "dscp"),
     ("source_ip", "str", "", "source_ip"),
+    ("ip_version", "str", "Auto", "ip_version"),
     ("resolve_names", "bool", True, "resolve_names"),
     ("final_hop_only", "bool", False, "final_hop_only"),
     ("share_hops", "bool", True, "share_hops"),
@@ -92,6 +93,10 @@ class OptionVars:
                     raise ValueError(f"{label} must be a number (it says {v!r}).") from None
             elif key == "packet_type":
                 v = str(v).lower()
+            elif key == "ip_version":
+                # Shown by name; a value the box can't show is Auto.
+                v = str(v).strip().lower()
+                v = v if v in monitor.IP_VERSIONS else "auto"
             elif key == "webhook_format":
                 # What the read-only box shows for a value a hand-edited
                 # settings.json gave it, rather than a target that won't start.
@@ -110,6 +115,8 @@ class OptionVars:
             v = opts[key]
             if key == "packet_type":
                 v = str(v).upper()
+            elif key == "ip_version":
+                v = monitor.IP_VERSION_NAMES.get(str(v).lower(), "Auto")
             elif kind == "bool":
                 v = bool(v)
             elif isinstance(v, float):
@@ -211,6 +218,13 @@ def build_option_form(parent, look, ov: OptionVars, browse_log: Callable[[], Non
                 "Marks probes as a traffic class: 46 is EF (voice), 34 AF41 (video), 0 best effort. "
                 "Windows ignores it on TCP and UDP unless DisableUserTOSSetting is cleared.",
                 _spin(look, ov["dscp"], 0, 63))
+    setting_row(card, look, "IP version",
+                "Which of a host name's addresses to probe. Auto takes the one this computer "
+                "would use, as other programs do. An address typed as the target is probed as "
+                "typed.",
+                lambda row: ttk.Combobox(row, textvariable=ov["ip_version"],
+                                         values=list(monitor.IP_VERSION_NAMES.values()),
+                                         state="readonly", width=7, style="Card.TCombobox"))
     setting_row(card, look, "Source address",
                 "Blank lets the system choose the interface. An address this computer doesn't "
                 "have is refused, never quietly replaced.",

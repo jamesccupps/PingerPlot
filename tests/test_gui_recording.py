@@ -57,7 +57,7 @@ def test_nonsense_in_a_number_box_falls_back_to_the_default(app):
 
 
 def test_turning_recording_off_and_on_applies_to_a_running_target(app, monkeypatch):
-    monkeypatch.setattr(monitor_mod.socket, "gethostbyname", lambda _n: "203.0.113.9")
+    monkeypatch.setattr(monitor_mod, "_addresses_of", lambda *_a: ["203.0.113.9"])
     mon = Monitor(recorder=app.recorder)
     mon.running = True
     mon.target_input = "example.com"

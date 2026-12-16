@@ -48,9 +48,32 @@ def test_what_cant_be_a_host_is_refused_with_a_reason(typed):
     assert host == "" and why
 
 
-def test_an_ipv6_address_gets_its_own_reason():
-    for typed in ("2001:db8::1", "[2001:db8::1]:443", "http://[2001:db8::1]/x"):
-        assert target_from(typed) == ("", "That's an IPv6 address. PingerPlot probes over IPv4 only.")
+@pytest.mark.parametrize("typed,host", [
+    ("2001:db8::1", "2001:db8::1"),
+    ("2001:DB8:0:0:0:0:0:1", "2001:db8::1"),          # written the one way
+    ("  2001:db8::1  ", "2001:db8::1"),
+    ("[2001:db8::1]", "2001:db8::1"),
+    ("[2001:db8::1]:443", "2001:db8::1"),
+    ("[2001:db8::1]:443/status", "2001:db8::1"),
+    ("http://[2001:db8::1]/x", "2001:db8::1"),
+    ("https://[2001:DB8::1]:8443/x?y=1", "2001:db8::1"),
+    ("2001:db8::1:443", "2001:db8::1:443"),            # an address of its own, not a port
+    ("::1", "::1"),
+    ("fe80::1%12", "fe80::1%12"),                       # a zone, kept as typed
+    ("FE80::1%Eth0", "fe80::1%Eth0"),
+    ("::ffff:192.0.2.1", "192.0.2.1"),                  # IPv4, written as IPv6
+])
+def test_an_ipv6_address_is_a_host(typed, host):
+    assert target_from(typed) == (host, "")
+
+
+@pytest.mark.parametrize("typed", [
+    "2001:db8::zz", "[2001:db8::1", "[2001:db8::1]x", "[2001:db8::1]:http", "fe80::1%",
+    "2001:db8:::1",
+])
+def test_what_isnt_an_ipv6_address_is_refused(typed):
+    host, why = target_from(typed)
+    assert host == "" and why == gui.NOT_A_HOST
 
 
 def test_the_reason_never_repeats_what_was_pasted():
@@ -114,7 +137,13 @@ def test_a_stopped_target_typed_again_starts_again(box):
     assert list(app._monitors) == ["example.net"] and app._monitors["example.net"].running
 
 
-@pytest.mark.parametrize("typed", ["", "my server", "https:///status", "2001:db8::1"])
+def test_an_ipv6_address_becomes_a_card(box):
+    app, add = box
+    add("[2001:DB8::1]:443")
+    assert list(app._monitors) == ["2001:db8::1"] and app._active == "2001:db8::1"
+
+
+@pytest.mark.parametrize("typed", ["", "my server", "https:///status", "2001:db8::zz"])
 def test_a_refusal_is_said_under_the_box_and_adds_nothing(box, typed):
     app, add = box
     add(typed)

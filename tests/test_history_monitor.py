@@ -68,9 +68,9 @@ def test_the_webhook_secret_never_reaches_the_file(tmp_path, rec):
 
 
 def test_a_name_that_wont_resolve_is_recorded(tmp_path, rec, monkeypatch):
-    def nxdomain(_name):
+    def nxdomain(*_a):
         raise OSError(11001, "No such host is known")
-    monkeypatch.setattr(monitor_mod.socket, "gethostbyname", nxdomain)
+    monkeypatch.setattr(monitor_mod, "_addresses_of", nxdomain)
     m = Monitor(recorder=rec)
     m.start("gone.example.invalid", interval=1, final_hop_only=True)
     assert _wait(lambda: not m.running)
@@ -84,9 +84,9 @@ def test_a_name_that_wont_resolve_is_recorded(tmp_path, rec, monkeypatch):
 
 
 def test_recording_trouble_shows_in_the_targets_events(tmp_path, monkeypatch):
-    def nxdomain(_name):
+    def nxdomain(*_a):
         raise OSError(11001, "No such host is known")
-    monkeypatch.setattr(monitor_mod.socket, "gethostbyname", nxdomain)
+    monkeypatch.setattr(monitor_mod, "_addresses_of", nxdomain)
     blocker = tmp_path / "a-file"
     blocker.write_text("x")
     broken = Recorder(blocker / "history").start()
@@ -106,10 +106,10 @@ def test_a_restarted_target_closes_both_runs(tmp_path, rec, monkeypatch):
     """stop() joins the worker with a timeout, so a slow one can still be
     finishing after the next start(); it must close its own run, not the new
     one's."""
-    def slow_nxdomain(_name):
+    def slow_nxdomain(*_a):
         time.sleep(0.3)
         raise OSError(11001, "No such host is known")
-    monkeypatch.setattr(monitor_mod.socket, "gethostbyname", slow_nxdomain)
+    monkeypatch.setattr(monitor_mod, "_addresses_of", slow_nxdomain)
     m = Monitor(recorder=rec)
     m.start("a.example.invalid", interval=1, final_hop_only=True)
     m.start("b.example.invalid", interval=1, final_hop_only=True)
@@ -124,8 +124,8 @@ def test_a_restarted_target_closes_both_runs(tmp_path, rec, monkeypatch):
 def test_without_a_recorder_nothing_is_written(tmp_path, monkeypatch):
     monkeypatch.setenv("APPDATA", str(tmp_path))
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
-    monkeypatch.setattr(monitor_mod.socket, "gethostbyname",
-                        lambda _n: (_ for _ in ()).throw(OSError("no")))
+    monkeypatch.setattr(monitor_mod, "_addresses_of",
+                        lambda *_a: (_ for _ in ()).throw(OSError("no")))
     m = Monitor()
     m.start("x.example.invalid", interval=1, final_hop_only=True)
     assert _wait(lambda: not m.running)

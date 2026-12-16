@@ -46,12 +46,12 @@ def _monitor(path, **kw):
 def _resolver(monkeypatch, failures):
     calls = []
 
-    def resolve(name):
+    def resolve(name, family=0):
         calls.append(name)
         if len(calls) <= failures:
             raise socket.gaierror(11001, "getaddrinfo failed")
-        return TARGET
-    monkeypatch.setattr(monitor_mod.socket, "gethostbyname", resolve)
+        return [TARGET]
+    monkeypatch.setattr(monitor_mod, "_addresses_of", resolve)
     return calls
 
 

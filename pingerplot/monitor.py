@@ -138,7 +138,7 @@ _START_OPTIONS = {
     "resolve_names": "resolve_names", "packet_size": "packet_size",
     "send_delay_ms": "send_delay_ms", "final_hop_only": "final_hop_only",
     "packet_type": "packet_type", "port": "port", "dscp": "dscp",
-    "source_ip": "source_ip", "log_path": "log_path",
+    "source_ip": "source_ip", "ip_version": "ip_version", "log_path": "log_path",
     "alert_enabled": "alert_enabled", "alert_loss_pct": "alert_loss_pct",
     "alert_latency_ms": "alert_latency_ms", "alert_window": "alert_window",
     "alert_sound": "alert_sound", "alert_mos": "alert_mos",
@@ -146,6 +146,11 @@ _START_OPTIONS = {
     "webhook_remind_min": "webhook_remind_min", "share_hops": "share_hops",
 }
 START_OPTION_KEYS = frozenset(_START_OPTIONS)
+
+# Which of a host name's addresses to probe: the setting's values, the
+# address family each asks the resolver for, and their names on screen.
+IP_VERSIONS = {"auto": socket.AF_UNSPEC, "ipv4": socket.AF_INET, "ipv6": socket.AF_INET6}
+IP_VERSION_NAMES = {"auto": "Auto", "ipv4": "IPv4", "ipv6": "IPv6"}
 
 
 def _log_suffix(target: str) -> str:
@@ -230,16 +235,24 @@ class _Names:
 NAMES = _Names()
 
 
-def _addresses_of(name: str) -> List[str]:
-    """Every IPv4 address ``name`` resolves to, in the resolver's order. The
-    whole set, not one: round-robin DNS rotates the order on every lookup,
-    and only an address leaving the set is a move."""
+def _addresses_of(name: str, family: int = socket.AF_UNSPEC) -> List[str]:
+    """Every address of ``family`` that ``name`` resolves to, in the
+    resolver's order; AF_UNSPEC is both, in the order the system prefers
+    them (RFC 6724), which is the order a program connecting to the name
+    tries them in. The whole set, not one: round-robin DNS rotates the
+    order on every lookup, and only an address leaving the set is a move."""
     seen: List[str] = []
-    for info in socket.getaddrinfo(name, None, socket.AF_INET, socket.SOCK_STREAM):
-        addr = info[4][0]
+    for info in socket.getaddrinfo(name, None, family, socket.SOCK_STREAM):
+        if info[0] not in (socket.AF_INET, socket.AF_INET6):
+            continue
+        addr = inet.show(info[4][0])
         if addr not in seen:
             seen.append(addr)
     return seen
+
+
+def _version_of(ip: str) -> str:
+    return "IPv6" if inet.is_v6(ip) else "IPv4"
 
 
 def _is_address(text: str) -> bool:
@@ -464,6 +477,7 @@ class Monitor:
         self._share_member: Optional[sharedhops.Member] = None
         self._share_keys: Dict[int, tuple] = {}     # the last round's shared hops, for shared_hops()
         self._own_round: Dict[tuple, int] = {}      # key -> the round it last probed that hop itself
+        self.ip_version = "auto"    # an IP_VERSIONS key: which of a name's addresses to probe
         self._local_ip = "0.0.0.0"
         self._tos = 0               # derived from dscp; the byte that goes on the wire
         self._payload = icmp.DEFAULT_PAYLOAD
@@ -577,6 +591,7 @@ class Monitor:
         port: int = 443,
         dscp: int = 0,
         source_ip: str = "",
+        ip_version: str = "auto",
         log_path: str = "",
         alert_enabled: bool = True,
         alert_loss_pct: float = 20.0,
@@ -615,6 +630,11 @@ class Monitor:
         self._tos = icmp.dscp_to_tos(self.dscp)
         self.source_ip = text_option(source_ip, "source_ip")
         self.share_hops = bool(share_hops)
+        version = text_option(ip_version, "ip_version").lower() or "auto"
+        version = {"4": "ipv4", "6": "ipv6"}.get(version, version)
+        if version not in IP_VERSIONS:
+            raise ValueError(f"ip_version must be one of {', '.join(IP_VERSIONS)}, not {version!r}")
+        self.ip_version = version
         self._payload = _build_payload(self.packet_size)
         self.timeout_note = ""
         self.needs_admin = False
@@ -1194,9 +1214,9 @@ class Monitor:
         self._can_retry = True
         self._set_status(f"Resolving {self.target_input}...", gen)
         try:
-            ip = socket.gethostbyname(self.target_input)
+            ip = self._choose_address()
         except OSError as exc:
-            why = f"Cannot resolve '{self.target_input}': {exc.strerror or exc}"
+            why = f"Cannot resolve '{self.target_input}'{self._wanted()}: {exc.strerror or exc}"
             # An event as well as the status: a name that stopped
             # resolving at 3 a.m. belongs in the history.
             return self._cant_start(why, gen)
@@ -1237,6 +1257,15 @@ class Monitor:
                     f"Source IP {self.source_ip} is not an address on this machine "
                     f"({problem}). Fix the source address in its settings, or leave it blank.",
                     gen, event=False)
+            if inet.family(self.source_ip) != inet.family(self.target_ip):
+                # Both backends would refuse every probe from it; saying
+                # why once beats a trace of "source not on this machine".
+                self._can_retry = False
+                return self._cant_start(
+                    f"Source and target IP versions differ: {self.source_ip} is "
+                    f"{_version_of(self.source_ip)} and {self.target_ip} is "
+                    f"{_version_of(self.target_ip)}. Choose a source address of the same "
+                    f"version, or leave it blank.", gen, event=False)
         try:
             self._local_ip = self.source_ip or tcpudp.local_ip_for(self.target_ip)
         except OSError as exc:
@@ -1279,6 +1308,34 @@ class Monitor:
                     gen, event=False)
         return route_len
 
+    def _choose_address(self) -> str:
+        """The address to probe. A typed address is probed as typed. For a
+        name, Auto takes the first address the resolver gives for both
+        families: the system's own preference (RFC 6724), so the probes go
+        where a program connecting to the name goes, IPv6 included when
+        this computer would use it. Auto with a source address chosen keeps
+        to that address's family: no other can leave from it. Raises
+        OSError when there's no such address."""
+        if _is_address(self.target_input):
+            return inet.show(self.target_input)
+        addrs = _addresses_of(self.target_input, self._family_wanted())
+        if not addrs:
+            raise OSError("no address")
+        return addrs[0]
+
+    def _family_wanted(self) -> int:
+        family = IP_VERSIONS.get(self.ip_version, socket.AF_UNSPEC)
+        if family == socket.AF_UNSPEC and self.source_ip:
+            return inet.family(self.source_ip)
+        return family
+
+    def _wanted(self) -> str:
+        """For a message: which family is asked for, when only one will do."""
+        family = self._family_wanted()
+        if family == socket.AF_UNSPEC:
+            return ""
+        return f" to an {'IPv6' if family == socket.AF_INET6 else 'IPv4'} address"
+
     def _cant_start(self, why: str, gen: int, event: bool = True) -> int:
         """A start that failed for a reason that can pass. The event is
         logged once for a reason, not once a try."""
@@ -1312,7 +1369,10 @@ class Monitor:
         fut = self._dns_check
         if fut is None:
             if time.monotonic() >= self._dns_next:
-                self._dns_check = self._dns_pool.submit(_addresses_of, self.target_input)
+                # Within the family being probed: a name that also has
+                # addresses of the other is not a move.
+                self._dns_check = self._dns_pool.submit(_addresses_of, self.target_input,
+                                                        inet.family(self.target_ip))
             return route_len
         if not fut.done():
             return route_len

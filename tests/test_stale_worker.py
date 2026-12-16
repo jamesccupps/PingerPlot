@@ -40,13 +40,13 @@ def test_a_superseded_resolve_does_not_overwrite_target_ip(monkeypatch):
     m.running = True
     m._generation = 1
 
-    def resolve_while_a_new_run_starts(_name):
+    def resolve_while_a_new_run_starts(*_a):
         # start() lands while this lookup is still blocked
         _new_run_state(m)
         m.target_ip = "198.51.100.7"
-        return "203.0.113.99"
+        return ["203.0.113.99"]
 
-    monkeypatch.setattr(monitor_mod.socket, "gethostbyname", resolve_while_a_new_run_starts)
+    monkeypatch.setattr(monitor_mod, "_addresses_of", resolve_while_a_new_run_starts)
     m._run(1)
     assert m.target_ip == "198.51.100.7"
     assert len(m._hops) == 3 and m.route_len == 3

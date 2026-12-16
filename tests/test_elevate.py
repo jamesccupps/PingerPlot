@@ -144,7 +144,7 @@ def test_settings_and_tray_offer_it(app, monkeypatch):
 
 @WINDOWS
 def test_the_engine_flags_a_target_that_needs_administrator(monkeypatch):
-    monkeypatch.setattr(monitor_mod.socket, "gethostbyname", lambda _n: "203.0.113.9")
+    monkeypatch.setattr(monitor_mod, "_addresses_of", lambda *_a: ["203.0.113.9"])
     monkeypatch.setattr(monitor_mod.tcpudp, "capture_supported", lambda _ip: False)
     m = Monitor()
     m.start("svc.example.com", packet_type="tcp", port=443)
