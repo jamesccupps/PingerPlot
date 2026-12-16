@@ -39,7 +39,7 @@ def test_a_sustained_loss_alert_is_raised_and_cleared():
     sim.rounds(6)
     assert sim.alerting() and len(sim.events("alert")) == 1
     path.down = False
-    sim.rounds(40)
+    sim.rounds(80)
     assert not sim.alerting() and len(sim.events("clear")) == 1
 
 
@@ -61,3 +61,46 @@ def test_a_destination_that_never_answered_still_gets_no_alert():
     path.down = True
     sim = Sim(path, alert_loss_pct=20.0, alert_window=20).rounds(700)
     assert not sim.m.reached_target and sim.events("alert") == []
+
+
+def test_an_alert_holds_until_the_path_has_stayed_healthy():
+    # Raised and cleared on one threshold, a path at about that loss rate
+    # was an alert every few probes. It now clears after two windows of
+    # rounds on the good side, and says "recovering" until then.
+    path = SimPath(5)
+    sim = Sim(path, alert_loss_pct=20.0, alert_window=20).rounds(30)
+    path.down = True
+    sim.rounds(6)
+    path.down = False
+    sim.rounds(30)                      # the window is clean again...
+    assert sim.alerting(), "...but one clean window is not a recovery yet"
+    assert sim.m.active_alerts()[0].endswith("0% packet loss over last 20 probes (recovering)")
+    sim.rounds(40)
+    assert not sim.alerting()
+    (cleared,) = sim.events("clear")
+    assert cleared.endswith("0% packet loss over last 20 probes") and "recovering" not in cleared
+
+
+def test_a_relapse_while_recovering_is_the_same_alert():
+    path = SimPath(5)
+    sim = Sim(path, alert_loss_pct=20.0, alert_window=20).rounds(30)
+    path.down = True
+    sim.rounds(6)
+    path.down = False
+    sim.rounds(30)
+    path.down = True
+    sim.rounds(6)
+    path.down = False
+    sim.rounds(80)
+    assert len(sim.events("alert")) == 1 and len(sim.events("clear")) == 1
+
+
+def test_loss_hovering_at_the_threshold_is_not_an_alert_a_minute():
+    # An hour (1440 rounds at 2.5 s) at a true 20% loss against a 20%
+    # threshold: 48 alerts before. A handful is what 20 probes can honestly
+    # tell apart.
+    # Destination only, so this is the alert rule alone and not the route search.
+    for seed in (1, 2, 3):
+        sim = Sim(SimPath(5, loss=0.20, seed=seed), final_hop_only=True,
+                  alert_loss_pct=20.0, alert_window=20).rounds(1440)
+        assert len(sim.events("alert")) <= 8, (seed, len(sim.events("alert")))

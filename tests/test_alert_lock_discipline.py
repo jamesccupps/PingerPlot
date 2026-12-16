@@ -23,7 +23,10 @@ from pingerplot.monitor import Monitor
 
 @pytest.fixture
 def lock_watching_monitor(monkeypatch):
-    """A monitor that records whether the lock was held at each _log_event."""
+    """A monitor that records whether the lock was held at each _log_event.
+    An alert clears on the first clean call here: these tests are about one
+    call at a time, not about how long an alert holds."""
+    monkeypatch.setattr("pingerplot.monitor.ALERT_CLEAR_WINDOWS", 0)
     m = Monitor()
     held = []
     real = m._log_event

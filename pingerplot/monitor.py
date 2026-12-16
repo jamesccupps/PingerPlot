@@ -54,6 +54,17 @@ GROW_PROBE_SPAN = 8       # extra TTLs to probe when looking for a longer route
 UNREACHED_BEFORE_GROW = 3  # consecutive dest-miss rounds before probing deeper
 MAX_HOPS_CEILING = 64      # hard cap on max_hops, and so on the probe pool width
 FINAL_HOP_TTL = 255        # TTL used to ping the destination directly
+# An alert clears once its measure has been back on the good side for this
+# many alert windows' worth of rounds, at most ALERT_CLEAR_MAX rounds. Raising
+# and clearing on the same threshold made a path that sat near it one alert
+# every few probes: at a steady 20% loss against a 20% threshold and a
+# 20-probe window, 48 alerts an hour, each with its sound, notification and
+# webhook. Two windows of clean rounds brings that to about 3; a lower clear
+# threshold alone only halved it, because 20 probes measure a loss rate too
+# coarsely for a margin to help.
+ALERT_CLEAR_WINDOWS = 2
+ALERT_CLEAR_MAX = 60
+RECOVERING = " (recovering)"
 # Windows does not hand a connecting socket the RST the instant it arrives — it
 # finishes retransmitting the SYN first, then surfaces WSAECONNREFUSED. Measured
 # at ~2.0 s on Windows 11. Below that a *closed* port is indistinguishable from
@@ -274,6 +285,7 @@ class Monitor:
         self._events: Deque[Event] = deque(maxlen=1000)
         self._event_seq = 0
         self._active_alerts: Dict[Tuple[int, str], str] = {}
+        self._alert_clean: Dict[Tuple[int, str], int] = {}   # clean rounds in a row, while raised
         self._unreached = 0
 
         self._lock = threading.RLock()
@@ -407,6 +419,7 @@ class Monitor:
             self._dns_failing = False
             self._events.clear()
             self._active_alerts.clear()
+            self._alert_clean.clear()
             self._event_seq = 0
             self._unreached = 0
             self.route_len = 0
@@ -647,6 +660,7 @@ class Monitor:
             self._events.extend(events)
             self._event_seq = max((e.seq + 1 for e in events), default=0)
             self._active_alerts.clear()
+            self._alert_clean.clear()
             self.status = f"Loaded session: {self.target_input} [{self.target_ip}] - {len(self._hops)} hops"
         self._notify()
 
@@ -1355,9 +1369,22 @@ class Monitor:
             present = key in self._active_alerts
             if active:
                 self._active_alerts[key] = text   # set, or refresh the live value
+                self._alert_clean.pop(key, None)
                 fire = not present
             elif present:
-                cleared = self._active_alerts.pop(key)
+                # Back under the threshold, but not cleared until it has
+                # stayed there (see ALERT_CLEAR_WINDOWS). The banner shows
+                # the live value meanwhile, marked as recovering.
+                clean = self._alert_clean.get(key, 0) + 1
+                need = max(1, min(ALERT_CLEAR_WINDOWS * self.alert_window, ALERT_CLEAR_MAX))
+                if clean < need:
+                    self._alert_clean[key] = clean
+                    if text:
+                        self._active_alerts[key] = text + RECOVERING
+                    return
+                held = self._active_alerts.pop(key)
+                self._alert_clean.pop(key, None)
+                cleared = text or held.removesuffix(RECOVERING)
             else:
                 return
         # Outside the lock, both ways. _log_event beeps and starts a webhook
@@ -1408,8 +1435,9 @@ class Monitor:
         for key in stale:
             with self._lock:
                 cleared = self._active_alerts.pop(key, None)
+                self._alert_clean.pop(key, None)
             if cleared:
-                self._log_event("clear", f"Cleared{suffix}: {cleared}")
+                self._log_event("clear", f"Cleared{suffix}: {cleared.removesuffix(RECOVERING)}")
 
     # --- reverse DNS (best effort, off the probe path) --------------------
     def _maybe_resolve(self, ttl: int, address: str) -> None:

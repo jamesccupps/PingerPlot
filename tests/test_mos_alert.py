@@ -78,6 +78,10 @@ def test_it_clears_when_the_path_recovers():
     for _ in range(10):
         hop.record(6.0, "1.2.3.4", 0)
     m._evaluate_alerts(1)
+    assert m.active_alerts() and m.active_alerts()[0].endswith("(recovering)")
+    for _ in range(20):     # two windows of rounds with the score back up
+        hop.record(6.0, "1.2.3.4", 0)
+        m._evaluate_alerts(1)
     assert m.active_alerts() == []
     m.shutdown()
 

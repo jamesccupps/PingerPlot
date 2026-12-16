@@ -76,6 +76,7 @@ def test_a_router_without_a_city_in_its_name_stands_for_itself():
 
 
 def test_a_clear_carries_no_verdict(monkeypatch):
+    monkeypatch.setattr("pingerplot.monitor.ALERT_CLEAR_WINDOWS", 0)   # clear at once
     m = _monitor()
     m._evaluate_alerts(4)
     for h in m._hops:

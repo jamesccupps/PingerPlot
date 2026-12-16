@@ -84,7 +84,11 @@ class Sim:
         for key, value in options.items():
             setattr(m, key, value)
         path.attach(m)
-        self.route_len = m._trace(1)
+        if m.final_hop_only:            # as the worker does: no trace, one row
+            m._ensure_hop(1)
+            m.route_len = self.route_len = 1
+        else:
+            self.route_len = m._trace(1)
         self.lengths: List[int] = []    # route_len after each round
 
     def rounds(self, n: int = 1) -> "Sim":

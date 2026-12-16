@@ -31,9 +31,17 @@ def test_sustained_loss_raises_then_clears():
     m._evaluate_alerts(1)
     assert any("loss" in a for a in m.active_alerts())
 
-    # recovery: a full window of good probes clears it
+    # recovery: a full window of good probes isn't a clear yet...
     for _ in range(10):
         m._hops[0].record(10.0, "1.2.3.4", 0)
+    m._evaluate_alerts(1)
+    assert m.active_alerts() == ["Hop 1 (1.2.3.4): 0% packet loss over last 10 probes (recovering)"]
+    # ...it clears once the path has stayed good for two windows of rounds
+    for _ in range(18):
+        m._hops[0].record(10.0, "1.2.3.4", 0)
+        m._evaluate_alerts(1)
+        assert m.active_alerts(), "cleared early"
+    m._hops[0].record(10.0, "1.2.3.4", 0)
     m._evaluate_alerts(1)
     assert m.active_alerts() == []
 
