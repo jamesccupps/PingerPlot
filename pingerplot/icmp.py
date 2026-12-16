@@ -59,10 +59,13 @@ TCP_REFUSED = 10061
 ERROR_NETWORK_UNREACHABLE = 1231
 ERROR_HOST_UNREACHABLE = 1232
 # Not an IP_STATUS: ICMPv6's "communication administratively prohibited" (a
-# filter refused the packet). The IPv6 API reports it as 11004, the number
-# IPv4 uses for "protocol unreachable", so it gets a number of its own here,
-# from the range the API leaves unused, and says what happened.
-IP_DEST_PROHIBITED = 11019
+# filter refused the packet). The IPv6 API reports it as 11004 (ipexport.h's
+# IP_DEST_PROHIBITED), the number IPv4 uses for "protocol unreachable", so it
+# gets a number of its own here and says what happened. 11100 because nothing
+# else has it: ipexport.h (SDK 10.0.26100) defines 11000-11034, 11040-11045,
+# 11050 (MAX_IP_STATUS) and 11255 (IP_PENDING), and winerror.h's Winsock codes
+# in this range stop at 11033. 11019, used before, is IP_ADDR_DELETED.
+ADMIN_PROHIBITED = 11100
 # IPv6-only statuses from ipexport.h, mapped by _status6 onto the shared ones.
 IP_PARAMETER_PROBLEM = 11015
 IP_DEST_UNREACHABLE = 11040
@@ -89,7 +92,7 @@ _STATUS_TEXT = {
     TCP_REFUSED: "port closed (connection refused)",
     ERROR_NETWORK_UNREACHABLE: "no route to the network",
     ERROR_HOST_UNREACHABLE: "no route to the host",
-    IP_DEST_PROHIBITED: "administratively prohibited",
+    ADMIN_PROHIBITED: "administratively prohibited",
     IP_PARAMETER_PROBLEM: "parameter problem",
 }
 
@@ -98,14 +101,14 @@ _STATUS_TEXT = {
 # router's address, which is not the address of the hop the probe was for.
 UNREACHABLE = frozenset((IP_DEST_NET_UNREACHABLE, IP_DEST_HOST_UNREACHABLE,
                          IP_DEST_PROT_UNREACHABLE, IP_DEST_PORT_UNREACHABLE,
-                         IP_DEST_PROHIBITED))
+                         ADMIN_PROHIBITED))
 
 # The IPv6 API's statuses where they differ from IPv4's meaning of the same
 # number, or have no IPv4 counterpart. The rest (no route 11002, address
 # unreachable 11003, port unreachable 11005, hop limit exceeded 11013) are
 # numbered as IPv4's and pass through.
 _STATUS6 = {
-    IP_DEST_PROT_UNREACHABLE: IP_DEST_PROHIBITED,
+    IP_DEST_PROT_UNREACHABLE: ADMIN_PROHIBITED,
     IP_DEST_UNREACHABLE: IP_DEST_HOST_UNREACHABLE,
     IP_DEST_SCOPE_MISMATCH: IP_DEST_HOST_UNREACHABLE,
     IP_BAD_HEADER: IP_PARAMETER_PROBLEM,

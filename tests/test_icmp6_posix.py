@@ -111,10 +111,10 @@ def test_a_short_control_message_is_rejected_or_has_no_offender():
 @pytest.mark.parametrize("itype,code,status", [
     (ICMP6_TIME_EXCEEDED, 0, icmp.IP_TTL_EXPIRED_TRANSIT),
     (ICMP6_DEST_UNREACH, 0, icmp.IP_DEST_NET_UNREACHABLE),      # no route to destination
-    (ICMP6_DEST_UNREACH, 1, icmp.IP_DEST_PROHIBITED),           # administratively prohibited
+    (ICMP6_DEST_UNREACH, 1, icmp.ADMIN_PROHIBITED),           # administratively prohibited
     (ICMP6_DEST_UNREACH, 3, icmp.IP_DEST_HOST_UNREACHABLE),     # address unreachable
     (ICMP6_DEST_UNREACH, 4, icmp.IP_DEST_PORT_UNREACHABLE),
-    (ICMP6_DEST_UNREACH, 6, icmp.IP_DEST_PROHIBITED),           # reject route
+    (ICMP6_DEST_UNREACH, 6, icmp.ADMIN_PROHIBITED),           # reject route
     (ICMP6_DEST_UNREACH, 99, icmp.IP_DEST_HOST_UNREACHABLE),
     (ICMP6_PACKET_TOO_BIG, 0, icmp.IP_PACKET_TOO_BIG),
     (ICMP6_PARAM_PROB, 1, icmp.IP_PARAMETER_PROBLEM),
@@ -146,7 +146,7 @@ def test_an_unreachable_from_the_queue_names_the_router_without_a_time(monkeypat
     monkeypatch.setattr(icmp_posix, "_LINUX", True)
     sock = _Queue([(socket.IPPROTO_IPV6, IPV6_RECVERR, _errqueue6(ICMP6_DEST_UNREACH, 1))])
     r = icmp_posix._read_errqueue(sock, 0.0, None, v6=True)
-    assert r == icmp.PingResult(icmp.IP_DEST_PROHIBITED, None, ROUTER, False)
+    assert r == icmp.PingResult(icmp.ADMIN_PROHIBITED, None, ROUTER, False)
     assert r.status in icmp.UNREACHABLE and not icmp.failed_here(r)
 
 

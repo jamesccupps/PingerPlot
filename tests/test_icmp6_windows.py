@@ -67,7 +67,7 @@ def test_the_destination_s_reply_reaches_it():
 @pytest.mark.parametrize("api,ours", [
     (11002, icmp.IP_DEST_NET_UNREACHABLE),        # IP_DEST_NO_ROUTE
     (11003, icmp.IP_DEST_HOST_UNREACHABLE),       # IP_DEST_ADDR_UNREACHABLE
-    (11004, icmp.IP_DEST_PROHIBITED),             # IP_DEST_PROHIBITED (IPv4: protocol unreachable)
+    (11004, icmp.ADMIN_PROHIBITED),             # IP_DEST_PROHIBITED (IPv4: protocol unreachable)
     (11005, icmp.IP_DEST_PORT_UNREACHABLE),
     (11040, icmp.IP_DEST_HOST_UNREACHABLE),       # IP_DEST_UNREACHABLE, IPv6-only
     (11045, icmp.IP_DEST_HOST_UNREACHABLE),       # IP_DEST_SCOPE_MISMATCH
@@ -81,9 +81,27 @@ def test_a_router_s_unreachable_is_one_the_engine_knows(api, ours):
     assert not icmp.failed_here(r)
 
 
-def test_prohibited_says_so():
-    assert icmp.status_text(icmp.IP_DEST_PROHIBITED) == "administratively prohibited"
-    assert icmp.IP_DEST_PROHIBITED not in (11004, 11050) and 11000 < icmp.IP_DEST_PROHIBITED < 11040
+# Every number ipexport.h defines (Windows SDK 10.0.26100: 11000-11034,
+# 11040-11045, 11050, 11255), and winerror.h's Winsock codes (10004-11033).
+MICROSOFT_IP_STATUS = set(range(11000, 11035)) | set(range(11040, 11046)) | {11050, 11255}
+WINSOCK_ERRORS = range(10004, 11034)
+
+
+def test_prohibited_has_a_number_nothing_else_uses():
+    """11019, its first number, is ipexport.h's IP_ADDR_DELETED."""
+    p = icmp.ADMIN_PROHIBITED
+    assert p not in MICROSOFT_IP_STATUS and p not in WINSOCK_ERRORS
+    assert p not in (icmp.ERROR_INVALID_NETNAME, icmp.ERROR_NETWORK_UNREACHABLE,
+                     icmp.ERROR_HOST_UNREACHABLE, icmp.TCP_REFUSED)
+    assert icmp.status_text(p) == "administratively prohibited"
+
+
+def test_prohibited_is_an_unreachable_like_the_others():
+    """Named with a router's address it's that router refusing; with none,
+    as for every other unreachable, it's this computer's own failure."""
+    assert icmp.ADMIN_PROHIBITED in icmp.UNREACHABLE
+    assert not icmp.failed_here(icmp.PingResult(icmp.ADMIN_PROHIBITED, None, ROUTER, False))
+    assert icmp.failed_here(icmp.PingResult(icmp.ADMIN_PROHIBITED, None, None, False))
 
 
 def test_no_route_from_here_is_this_computer_s_failure():
