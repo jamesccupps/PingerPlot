@@ -55,9 +55,16 @@ All notable changes to PingerPlot are recorded here. The format follows
 - **"Where the trouble was" named the old route's router** for loss that came
   with a reroute. A hop answered by several routers in different places is now
   "the 2 routers at hop N".
-- **The History CSV export could be led through a planted link** in a copy
-  running as administrator. It is now written like the other files such a copy
-  writes, refusing links and junctions.
+- **The History CSV export and Save session could be led through a planted
+  link** in a copy running as administrator. Both are now written like the
+  other files such a copy writes, refusing links and junctions.
+- **The window and the headless runner starting together on a new history
+  file** could leave one of them recording nothing for 20 seconds, and what it
+  measured in that time was lost. It now waits for the other to finish setting
+  the file up.
+- **Closing the window while the headless runner was busy with the history
+  could lose the last minutes recorded.** It now waits for them, up to 15
+  seconds.
 
 ### Changed
 
