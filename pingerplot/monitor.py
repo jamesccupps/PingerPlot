@@ -97,6 +97,11 @@ MAX_TIMEOUT_MS = 10_000      # the Settings field's own ceiling
 # IPv4 (20-byte header, 8 of ICMP), the Settings field's ceiling; 1452 for
 # IPv6 (a 40-byte header), whose routers never fragment.
 MAX_PAYLOAD_V6 = 1452
+# Said once a run over IPv6: its traces were checked against this computer's
+# own address (::1) and fakes, never yet across real routers (1.9.0).
+V6_EXPERIMENTAL = ("IPv6 is experimental in this version: tested against this computer's own "
+                   "address, not yet across real routers. If a trace looks wrong, compare it with "
+                   "tracert -6 (traceroute -6 on Linux and macOS), and please report it on GitHub.")
 TCP_REFUSAL_FLOOR_MS = 3000
 
 
@@ -1255,6 +1260,8 @@ class Monitor:
                 self._log_event("info", self.timeout_note)
             if self.interval_note:
                 self._log_event("info", self.interval_note)
+            if inet.is_v6(ip) and not self._needs_capture():
+                self._log_event("info", V6_EXPERIMENTAL)
             if self.size_note:
                 self._log_event("info", self.size_note)
             if self.log_note:

@@ -221,7 +221,7 @@ def build_option_form(parent, look, ov: OptionVars, browse_log: Callable[[], Non
     setting_row(card, look, "IP version",
                 "Which of a host name's addresses to probe. Auto takes the one this computer "
                 "would use, as other programs do. An address typed as the target is probed as "
-                "typed.",
+                "typed. IPv6 is experimental in this version.",
                 lambda row: ttk.Combobox(row, textvariable=ov["ip_version"],
                                          values=list(monitor.IP_VERSION_NAMES.values()),
                                          state="readonly", width=7, style="Card.TCombobox"))

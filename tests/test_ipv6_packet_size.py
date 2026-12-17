@@ -9,7 +9,7 @@ timeout's floor does. TCP sends no payload; UDP isn't sent over IPv6.
 import pytest
 
 from pingerplot import icmp, tcpudp
-from pingerplot.monitor import MAX_PAYLOAD_V6, Monitor
+from pingerplot.monitor import MAX_PAYLOAD_V6, V6_EXPERIMENTAL, Monitor
 
 
 def _start_up(monkeypatch, target, size, mode="icmp", final=False):
@@ -22,7 +22,8 @@ def _start_up(monkeypatch, target, size, mode="icmp", final=False):
     monkeypatch.setattr(m, "_trace", lambda gen: 3)
     monkeypatch.setattr(tcpudp, "local_ip_for", lambda ip: "2001:db8::10" if ":" in ip else "192.0.2.10")
     assert m._start_up(1)
-    return m, [(e.kind, e.text) for e in m.events_after(-1)[0]]
+    # Every IPv6 run says it's experimental (test_ipv6_experimental.py).
+    return m, [(e.kind, e.text) for e in m.events_after(-1)[0] if e.text != V6_EXPERIMENTAL]
 
 
 def test_an_ipv6_target_is_lowered_to_1452_and_says_so(monkeypatch):

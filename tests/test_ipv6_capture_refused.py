@@ -13,7 +13,7 @@ import socket
 import pytest
 
 from pingerplot import monitor as monitor_mod, tcpudp
-from pingerplot.monitor import Monitor
+from pingerplot.monitor import V6_EXPERIMENTAL, Monitor
 
 V4, V6 = "203.0.113.9", "2001:db8::9"
 
@@ -46,6 +46,7 @@ def test_a_trace_that_needs_the_capture_is_refused_for_an_ipv6_address(start_up,
     assert route_len == 0 and not m._can_retry and not m.needs_admin
     assert statuses[-1] == (f"Full {mode.upper()} traceroute over IPv6 isn't supported yet. "
                             "Switch to ICMP or use TCP with Destination only.")
+    assert m.events_after(-1)[0] == [], "nothing measured, so nothing to call experimental"
 
 
 def test_a_name_set_to_ipv6_is_told_about_ipv4_too(start_up):
@@ -57,6 +58,7 @@ def test_a_name_set_to_ipv6_is_told_about_ipv4_too(start_up):
 def test_tcp_to_the_destination_only_goes_ahead(start_up):
     m, route_len, _statuses = start_up(V6, "tcp", final=True)
     assert route_len == 1 and m.target_ip == V6
+    assert [e.text for e in m.events_after(-1)[0]] == [V6_EXPERIMENTAL]
 
 
 def test_icmp_goes_ahead(start_up):
@@ -80,4 +82,6 @@ def test_auto_with_only_ipv6_is_refused(start_up):
 
 def test_icmp_takes_the_system_s_first_choice(start_up):
     m, _route_len, _statuses = start_up("dual.example.net", "icmp")
-    assert m.target_ip == V6 and m.events_after(-1)[0] == []
+    # No "this computer would use" note: it is probing that address. Only
+    # the one every IPv6 run gets.
+    assert m.target_ip == V6 and [e.text for e in m.events_after(-1)[0]] == [V6_EXPERIMENTAL]
