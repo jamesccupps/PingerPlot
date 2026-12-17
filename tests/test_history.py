@@ -1189,6 +1189,38 @@ def test_a_read_only_file_is_left_alone_and_recording_comes_back(tmp_path, monke
     assert [e["text"] for e in Reader(tmp_path).events()] == ["recorded before", "recorded after"]
 
 
+def test_a_file_the_other_program_is_creating_is_waited_for(tmp_path, monkeypatch):
+    """The window and the headless runner starting on a new file: one
+    switches it to WAL while the other is writing to it in the old mode, and
+    SQLite doesn't wait for that lock (waiting could deadlock). The switch
+    failed at once, recording was off for 20 s and the probes measured
+    meanwhile were lost (CI, 2026-12). The lock is held for real here, and
+    let go only once the recorder has met it."""
+    other = sqlite3.connect(tmp_path / history.DB_NAME, isolation_level=None, check_same_thread=False)
+    other.execute("CREATE TABLE early(x)")
+    other.execute("BEGIN IMMEDIATE")
+    other.execute("INSERT INTO early VALUES(1)")    # the other program, writing in the old mode
+    tries = []
+
+    def fault(sql):
+        if sql.startswith("PRAGMA journal_mode"):
+            tries.append(sql)
+            if len(tries) == 2:
+                other.execute("COMMIT")              # done creating it
+    _faulty(monkeypatch, fault)
+    rec = _rec(tmp_path)
+    run = rec.begin_run("t", "icmp", None, {})
+    rec.probe(run, T0, 1, 1, ROUTER, 5.0, 0)
+    try:
+        assert rec.flush()
+        rec.close()
+    finally:
+        other.close()
+    assert len(tries) == 2, "it met the lock, and waited it out"
+    assert rec.problem == ""
+    assert len(Reader(tmp_path).probes("t", T0 - 1, T0 + 1)) == 1
+
+
 def test_a_locked_file_is_left_alone_and_recording_comes_back(tmp_path, monkeypatch):
     """The other program busy in the file for longer than a statement
     waits (its hourly clean-up of a big history). The message used to say

@@ -76,6 +76,7 @@ _LIMITS = {"probe_days": (1, 365), "summary_days": (1, 3650), "hour_days": (1, 3
 
 _BATCH = 2000             # items per transaction at most
 _BUSY_S = 10.0            # how long a statement waits for the other program's lock
+_SET_UP_PAUSE_S = 0.05    # between tries at setting up a file another connection is busy with
 _RETRY_S = 1.0            # a batch whose transaction couldn't begin is tried again after
 _KEEP_MINUTES = 60        # minute summaries held in memory while writes fail
 _MAX_NAMES = 10_000       # router names held while the file can't be written
@@ -129,6 +130,18 @@ def _is_damage(exc: BaseException) -> bool:
         return code & 0xFF in (11, 26)                   # SQLITE_CORRUPT, SQLITE_NOTADB
     text = str(exc).lower()
     return "malformed" in text or "not a database" in text
+
+
+def _is_busy(exc: BaseException) -> bool:
+    """Whether an error is another connection holding the file (SQLITE_BUSY,
+    SQLITE_LOCKED): one to wait out, not to give up on."""
+    if not isinstance(exc, sqlite3.OperationalError):
+        return False
+    code = getattr(exc, "sqlite_errorcode", None)        # Python 3.11 on
+    if code is not None:
+        return code & 0xFF in (5, 6)                     # SQLITE_BUSY, SQLITE_LOCKED
+    text = str(exc).lower()
+    return "locked" in text or "busy" in text
 
 
 def _wrong_shape(exc: BaseException) -> bool:
@@ -615,6 +628,50 @@ class Recorder:
                     return None
                 kept = f"The history database was damaged ({damaged}). It was kept as {aside.name}"
                 damaged = self._damage = None
+            try:
+                db = self._set_up()
+            except sqlite3.Error as exc:
+                if (attempt == 1 and not kept and (_is_damage(exc) or _wrong_shape(exc))
+                        and self.path.exists()):
+                    damaged = exc
+                    continue
+                # Anything else is a history that can't be written just now:
+                # read-only, locked by the other program for longer than a
+                # statement waits, on a full or failing disk. Set aside as
+                # "damaged", a healthy file's whole record vanished from the
+                # History page (2026-12 review, B2).
+                if kept:
+                    self._off(f"{kept}, but a new one couldn't be started: {_why(exc)}. {again}.")
+                else:
+                    self._off(f"History recording is off: can't open {self.path}: {_why(exc)}. "
+                              f"The file was left as it is, and {again}.")
+                return None
+            if db is None:
+                return None          # a newer PingerPlot's file: _set_up said so
+            if kept:
+                self._report(f"{kept} and a new one started.")
+            elif self._off_reason:
+                self._report("History recording is on again.", kind="info")
+            self._off_reason = ""
+            return db
+        return None
+
+    def _set_up(self) -> Optional[sqlite3.Connection]:
+        """Connect, and make the file ready to write: WAL, the tables, the
+        marks. None for a file a newer PingerPlot wrote (said why); raises
+        sqlite3.Error, with nothing left open, for a file that can't be.
+
+        Another connection holding the file is waited out here for as long
+        as a statement waits for it (_BUSY_S). SQLite waits by itself for
+        most locks, but not for one it can't wait for without risking a
+        deadlock: a switch to WAL meets a connection that is writing in the
+        old mode, which is what the other program is doing while it creates
+        the file, and fails at once. The window and the headless runner
+        starting together on a new file then left one of them recording
+        nothing for 20 s (_REOPEN_S), and what it measured meanwhile was
+        lost (CI, 2026-12: test_a_minute_in_two_overlapping_spans_counts_once)."""
+        deadline = time.monotonic() + _BUSY_S
+        while True:
             db = None
             try:
                 db = sqlite3.connect(self.path, timeout=_BUSY_S, isolation_level=None,
@@ -666,34 +723,16 @@ class Recorder:
                 if "name" not in cols:
                     db.execute("ALTER TABLE addrs ADD COLUMN name TEXT")
                 self._close_abandoned(db)
+                return db
             except sqlite3.Error as exc:
                 if db is not None:
                     try:
                         db.close()
                     except sqlite3.Error:
                         pass
-                if (attempt == 1 and not kept and (_is_damage(exc) or _wrong_shape(exc))
-                        and self.path.exists()):
-                    damaged = exc
-                    continue
-                # Anything else is a history that can't be written just now:
-                # read-only, locked by the other program for longer than a
-                # statement waits, on a full or failing disk. Set aside as
-                # "damaged", a healthy file's whole record vanished from the
-                # History page (2026-12 review, B2).
-                if kept:
-                    self._off(f"{kept}, but a new one couldn't be started: {_why(exc)}. {again}.")
-                else:
-                    self._off(f"History recording is off: can't open {self.path}: {_why(exc)}. "
-                              f"The file was left as it is, and {again}.")
-                return None
-            if kept:
-                self._report(f"{kept} and a new one started.")
-            elif self._off_reason:
-                self._report("History recording is on again.", kind="info")
-            self._off_reason = ""
-            return db
-        return None
+                if not _is_busy(exc) or time.monotonic() >= deadline:
+                    raise
+            time.sleep(_SET_UP_PAUSE_S)
 
     def _close_abandoned(self, db: sqlite3.Connection) -> None:
         """End the runs this program left open: it crashed, Windows restarted
