@@ -139,8 +139,10 @@ class _Recorder:
     def getsockname(self):
         return ("::1", 40000, 0, 0)
 
-    def getsockopt(self, level, name, *a):
-        return 0
+    def getsockopt(self, level, name, buflen=None):
+        # As a real socket: an int, or bytes when a buffer length is given
+        # (Linux reads TCP_INFO that way after the handshake: _syn_resent).
+        return 0 if buflen is None else bytes(buflen)
 
     def fileno(self):
         return -1

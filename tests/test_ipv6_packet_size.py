@@ -58,6 +58,8 @@ def test_a_tcp_probe_sends_no_payload(monkeypatch):
         def __getattr__(self, name):
             def record(*a, **k):
                 calls.append(name)
+                if name == "getsockopt" and len(a) == 3:
+                    return bytes(a[2])          # TCP_INFO on Linux, as a real socket gives it
                 return {"getsockname": ("2001:db8::10", 40000, 0, 0), "connect_ex": 0,
                         "getsockopt": 0, "fileno": -1}.get(name)
             return record
