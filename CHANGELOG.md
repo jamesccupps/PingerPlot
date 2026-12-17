@@ -4,10 +4,26 @@ All notable changes to PingerPlot are recorded here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [semantic versioning](https://semver.org/).
 
-## [Unreleased]
+## [1.9.0] — 2026-12-17
+
+IPv6, experimental; hops your targets share probed once; a History report
+to attach to a ticket, and History that loads a year in under a second; TCP
+probes that tell loss from latency.
 
 ### Added
 
+- **IPv6, experimental.** A target can be an IPv6 address, or a name probed
+  over IPv6. ICMP traces every hop: on Windows through the IP Helper API's
+  IPv6 calls, with no administrator rights; on Linux and macOS through
+  unprivileged ICMPv6 sockets (the same `ping_group_range` setting). TCP
+  checks the destination only. The Add box takes an IPv6 address bare, in
+  brackets with a port, or in a web address. Tested live against `::1` only: a
+  real multi-hop IPv6 path hasn't been checked yet, and each run over IPv6
+  says so in Events.
+- **IP version**, a per-target setting (Settings → Probing; `ip_version` in the
+  headless config): Auto, IPv4 or IPv6. Auto probes the address this computer
+  would try first for the name. An address typed as the target is probed as
+  typed.
 - **Hops your targets share are probed once.** Most targets go out through the
   same first routers (your gateway, your ISP's), and each target probed them
   itself every round. With 25 targets that is 25 probes a round to a gateway
@@ -38,17 +54,6 @@ All notable changes to PingerPlot are recorded here. The format follows
 - **Time nothing was monitoring** is shaded on the History chart (between
   runs, before the first, after the last), and the line no longer joins across
   it.
-- **IPv6, experimental.** A target can be an IPv6 address, or a name probed over IPv6. ICMP
-  traces every hop: on Windows through the IP Helper API's IPv6 calls, with no
-  administrator rights; on Linux and macOS through unprivileged ICMPv6 sockets
-  (the same `ping_group_range` setting). TCP checks the destination only. The
-  Add box takes an IPv6 address bare, in brackets with a port, or in a web
-  address. Tested live against `::1` only: a real multi-hop IPv6 path hasn't
-  been checked yet, and each run over IPv6 says so in Events.
-- **IP version**, a per-target setting (Settings → Probing; `ip_version` in the
-  headless config): Auto, IPv4 or IPv6. Auto probes the address this computer
-  would try first for the name. An address typed as the target is probed as
-  typed.
 - **Hourly summaries**: a new table rolled up from the minute summaries, kept
   10 years by default (Settings → Recording, "Keep hourly summaries for
   (days)"; `hour_days` in a headless config). A history from 1.8 or earlier is
@@ -1409,7 +1414,7 @@ have relied on — see **Changed** before comparing old exports with new ones.
 
 - Initial public release.
 
-[Unreleased]: https://github.com/jamesccupps/PingerPlot/compare/v1.8.0...HEAD
+[1.9.0]: https://github.com/jamesccupps/PingerPlot/releases/tag/v1.9.0
 [1.8.0]: https://github.com/jamesccupps/PingerPlot/releases/tag/v1.8.0
 [1.7.2]: https://github.com/jamesccupps/PingerPlot/releases/tag/v1.7.2
 [1.7.1]: https://pypi.org/project/pingerplot/1.7.1/
