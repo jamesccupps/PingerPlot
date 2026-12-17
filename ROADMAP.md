@@ -26,7 +26,9 @@ routers are and whose, the map's "where the trouble is") are done; see the [CHAN
   and the first hop.
 - **macOS** testing on real hardware (the backend is written for it but has never run on a Mac).
 - Sub-millisecond RTT for Windows ICMP, which `IcmpSendEcho` reports in whole milliseconds.
-- IPv6.
+- **IPv6 beyond experimental.** 1.9.0's IPv6 was tested against this computer's own address, not across real
+  routers: a trace over a real IPv6 path checked against `tracert -6` comes first, then full TCP/UDP traceroute
+  over IPv6, which needs an IPv6 capture tested as administrator.
 
 ## Not planned
 
