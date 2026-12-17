@@ -17,7 +17,7 @@ from typing import List, Optional, Tuple
 
 from . import history, investigate, locating, places, sharedhops
 from .gui_charts import fmt_ms
-from .gui_widgets import address_width
+from .gui_widgets import address_width, fit_columns
 from .locating import Where
 
 
@@ -106,11 +106,18 @@ class HopDetails(tk.Toplevel):
         for key, title, width in cols:
             tree.heading(key, text=title, anchor="w")
             tree.column(key, width=S(width), anchor="w", stretch=key == "where")
+        # Location gives way, down to 70 px, before a number is pushed out of
+        # view, as text columns do in the other tables: ttk's stretch never
+        # takes width back, and an IPv6 router's address needs it.
+        self._fit_routers = fit_columns(tree, {"where": (S(130), S(70))})
         tree.pack(fill="both", expand=True)
         seen = self._recent_routers(app, target, ttl)
         # Wide enough for an IPv6 router (up to 39 characters), out of what
-        # the window's 600 px of table leave once the other columns have theirs.
-        others = sum(S(w) for key, _t, w in cols if key != "router")
+        # the window's 600 px of table leave once the other columns have
+        # theirs, Location at its narrowest. Linux's default font is wider
+        # than Segoe UI: a whole address needed 314 px there, and beside a
+        # 130 px Location there were 304 (CI, 2026-12).
+        others = sum(S(70) if key == "where" else S(w) for key, _t, w in cols if key != "router")
         tree.column("router", width=address_width(tree, look.font(), [r.addr for r in seen],
                                                    S(140), S(600) - others - S(4), S(16)))
         if not seen:

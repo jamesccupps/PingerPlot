@@ -137,7 +137,7 @@ def test_the_source_address_box_holds_an_ipv6_address(app):
     assert int(box.cget("width")) * app._text_px("0") >= app._text_px("2001:db8:5555:6666:7777:8888:9999:aaaa")
 
 
-def _details_router_column(app, target, addresses):
+def _details_router_column(app, target, addresses, keep=False):
     import time
     from pingerplot import gui_hopinfo
     now = time.time()
@@ -151,9 +151,12 @@ def _details_router_column(app, target, addresses):
     try:
         tree, = [w for w in win.winfo_children()[0].winfo_children() if w.winfo_class() == "Treeview"]
         assert sorted(tree.item(i, "values")[0] for i in tree.get_children()) == sorted(addresses)
+        if keep:
+            return win, tree
         return int(tree.column("router", "width"))
     finally:
-        win.destroy()
+        if not keep:
+            win.destroy()
 
 
 def test_the_details_router_column_holds_an_ipv6_address(app):
@@ -161,6 +164,27 @@ def test_the_details_router_column_holds_an_ipv6_address(app):
     assert _details_router_column(app, "v4.example.net", ["192.0.2.1", "192.0.2.2"]) == app.s(140)
     width = _details_router_column(app, "v6.example.net", ["2001:db8:5555:6666:7777:8888:9999:aaaa", LONG])
     assert width >= app._text_px("2001:db8:5555:6666:7777:8888:9999:aaaa")
+
+
+def test_the_details_location_gives_way_for_a_wider_font(app, monkeypatch):
+    """Linux's default font is wider than Segoe UI: a whole IPv6 address
+    needed 314 px there, and beside a 130 px Location the column was held to
+    304 (CI, 2026-12). Location shortens, down to 70 px, as text columns do
+    in the other tables, and every column still fits the table."""
+    from pingerplot import gui_widgets
+    real = gui_widgets.text_px
+    monkeypatch.setattr(gui_widgets, "text_px",
+                        lambda w, f, text: app.s(314) if len(text) > 15 else real(w, f, text))
+    win, tree = _details_router_column(app, "wide.example.net", ["2001:db8:5555:6666:7777:8888:9999:aaaa"],
+                                       keep=True)
+    try:
+        assert int(tree.column("router", "width")) >= app.s(314)
+        win._fit_routers(type("E", (), {"width": app.s(600)})())
+        widths = {c: int(tree.column(c, "width")) for c in tree["columns"]}
+        assert widths["where"] >= app.s(70)
+        assert sum(widths.values()) <= app.s(600) - 4, widths
+    finally:
+        win.destroy()
 
 
 def _history_page(app, target, addresses):
