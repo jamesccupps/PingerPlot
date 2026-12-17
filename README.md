@@ -134,8 +134,9 @@ CI starts the app on Ubuntu on every push: the window's self-test, a probe of lo
 
 1. Type a host name or IP address in the box at the top left (your gateway, `8.8.8.8`, a server you care about)
    and press **Add**. Add as many as you like; each gets a card. A pasted web address or `example.net:443` is
-   cut down to the host, in lower case. Text that can't be a host, and an IPv6 address (PingerPlot probes over
-   IPv4 only), are refused in red under the box, with the reason. A name already in the list selects its card.
+   cut down to the host, in lower case. An IPv6 address works too: bare, in brackets with a port
+   (`[2001:db8::1]:443`) or in a web address. Text that can't be a host is refused in red under the box, with the
+   reason. A name already in the list selects its card.
 2. Click a card to see that target: its status and MOS, then four views.
    - **Hops**: the table (address, hostname, location, network, loss, sent, last, average, median, 95th
      percentile, best, worst, jitter),
@@ -282,16 +283,18 @@ chart shows a gap there.
 
 ## Probe modes
 
-ICMP goes through the Windows IP Helper API (`IcmpSendEcho`), the same call `ping.exe` and `tracert.exe` use, which
-is why it needs no administrator rights. The others:
+ICMP goes through the Windows IP Helper API (`IcmpSendEcho`, and `Icmp6SendEcho2` for IPv6), the same calls
+`ping.exe` and `tracert.exe` use, which is why it needs no administrator rights. The others:
 
 | Mode | Needs admin? | Use it for |
 |---|---|---|
 | **ICMP** | No | The default. Full traceroute and monitoring. |
 | **TCP, destination only** | No | "Is this service up, and how fast?": a TCP handshake to a port (443, 3389, a device's web page). No per-hop trace. A port that refuses the connection is a failed check from a host that answers: it counts as loss, and Events and the alert say the port is closed. |
-| **TCP / UDP, full traceroute** | **Yes** | A per-hop trace where ICMP is blocked or deprioritized. Probes go out on a normal socket with `IP_TTL`; routers' "TTL exceeded" replies are captured on a raw `SIO_RCVALL` socket, which needs elevation: **⋯ → Restart as administrator** (also in the tray menu, Settings, and on a target that needs it). Windows asks first, naming the publisher; your targets carry on. |
+| **TCP / UDP, full traceroute** | **Yes** | IPv4 only. A per-hop trace where ICMP is blocked or deprioritized. Probes go out on a normal socket with `IP_TTL`; routers' "TTL exceeded" replies are captured on a raw `SIO_RCVALL` socket, which needs elevation: **⋯ → Restart as administrator** (also in the tray menu, Settings, and on a target that needs it). Windows asks first, naming the publisher; your targets carry on. |
 
 Without admin, a full TCP/UDP traceroute is refused with a message rather than showing misleading all-timeout hops.
+Its capture reads IPv4 only, so an IPv6 target in those modes is refused too, with the reason; a name set to Auto
+(see [IPv6](#ipv6)) that also has an IPv4 address is probed over IPv4 instead, and Events says so.
 Every probe goes to the port you set, TCP and UDP alike, so the trace follows the path that port's traffic takes.
 An *open* UDP port stays silent and reads as a timeout, so prefer TCP for a definitive "the service is up".
 
@@ -330,13 +333,38 @@ effort. The low two bits of the ToS byte are ECN and are never touched.
 > weaker claim.
 
 **Source address** (Settings → Probing) pins the outgoing interface on a multi-homed PC, to ask what a path looks
-like *from a particular VLAN*. An address the PC doesn't have is refused at start, in every mode (so is `0.0.0.0`,
-which pins nothing: leave the field blank to let the system choose), and one that
+like *from a particular VLAN*. An address the PC doesn't have is refused at start, in every mode (so are `0.0.0.0`
+and `::`, which pin nothing: leave the field blank to let the system choose), as is a source of the other IP
+version from the target's, and one that
 disappears mid-run makes each probe report `ERROR_INVALID_NETNAME` rather than silently falling back to the default
 route. A silent fallback is the dangerous outcome: the numbers look fine and describe a path you didn't ask about.
 
 Both are recorded in the status line, the report header, the CSV export header and the saved session: a marked or
 pinned run measured something different from a plain one.
+
+### IPv6
+
+**IP version** (Settings → Probing) chooses which of a host name's addresses to probe. **Auto** takes the first
+address the system's resolver gives, in the order it prefers them (RFC 6724), which is the one other programs try
+first, so the probes go where your traffic goes. **IPv4** or **IPv6** asks for that version only. An address typed
+as the target is probed as typed, whatever the setting. The version is chosen when the target starts: if a VPN brings
+IPv6 up mid-run, restart the target to follow it. Following a name that moves stays within the version being probed.
+
+Over IPv6, ICMP traces every hop, with no administrator rights: on Windows through the IP Helper API's IPv6 calls
+(`Icmp6SendEcho2`), on Linux and macOS through unprivileged ICMPv6 datagram sockets. TCP checks the destination
+only; full TCP/UDP traces stay IPv4 (see [Probe modes](#probe-modes)). The ICMP packet size is capped at 1452 bytes
+for an IPv6 target, the most a 1500-byte link carries in one packet, since IPv6 routers never fragment; a larger
+setting is lowered and Events says so. A router answering from a link-local address keeps its zone where the system
+gives one (an interface name on Linux; Windows gave none in testing).
+
+> Browsers fall back to IPv4 within a fraction of a second when IPv6 doesn't answer (Happy Eyeballs). PingerPlot
+> doesn't: on Auto, a name whose IPv6 path is broken shows the broken path. That is usually what you want to see,
+> but it isn't what a browser would experience.
+
+Honest status: tested live against `::1` on Windows (ICMPv6, TCP, a closed port, no route) and, in CI, on Linux.
+Routers' replies (hop limit exceeded, unreachable, administratively prohibited) are tested only against fakes: no
+trace over a real multi-hop IPv6 path has been checked yet, whether Windows puts the hop limit and DSCP on the wire
+over IPv6 isn't confirmed, and nothing has run on macOS. Reports from a real IPv6 network are welcome.
 
 ## History
 
@@ -501,6 +529,9 @@ follows the window's **Settings → Recording**, read from the history file itse
 Targets in one config share probes of the hops they have in common, as in the window; `"share_hops": false` in
 `defaults` or a target turns it off. The window and a runner on the same PC don't share with each other.
 
+`"ip_version"` (`"auto"`, `"ipv4"` or `"ipv6"`) in `defaults` or a target picks which of a name's addresses to
+probe, as in [IPv6](#ipv6). An IPv6 target may be written bare or in brackets.
+
 A target whose name doesn't resolve at start, the normal case for a task that runs at boot before DNS is up, is
 **restarted automatically**, the delay backing off from 30 s to 5 minutes while it keeps failing. Restarts are
 logged and shown in the status lines.
@@ -545,7 +576,8 @@ so the engine, window and headless runner don't know which backend answered.
 A traceroute on POSIX takes two mechanisms where Windows takes one. The echo reply arrives on the socket; the
 router's "TTL exceeded" does **not**, because on Linux it's an *error* about the datagram we sent rather than a
 message addressed to us, and it goes to the socket's error queue (`IP_RECVERR` + `recvmsg(MSG_ERRQUEUE)`). macOS
-has neither and delivers it as an ordinary readable message. Both paths are implemented.
+has neither and delivers it as an ordinary readable message. Both paths are implemented. IPv6 works the same way
+on ICMPv6 sockets (`IPV6_RECVERR` on Linux).
 
 On Linux each reply is timed by the kernel (`SO_TIMESTAMPNS` on the echo reply and on the error-queue message), not
 by Python reading the clock after `recv` returns: a probe thread has to win the GIL back first, so anything else
@@ -554,8 +586,8 @@ latency and feed the alerts and MOS. macOS, and the TCP/UDP modes everywhere, st
 makes no promise that a socket only sees replies to its own echoes, so every reply is matched to its probe by
 sequence number (and a router's error by the echo header it quotes back).
 
-On Linux the unprivileged socket is gated by a sysctl. If PingerPlot reports the backend unavailable, it names
-this:
+On Linux the unprivileged socket, ICMPv6 included, is gated by a sysctl. If PingerPlot reports the backend
+unavailable, it names this:
 
 ```bash
 sudo sysctl -w net.ipv4.ping_group_range="0 2147483647"
@@ -660,7 +692,8 @@ Targets in one window share one probe a round for the hops they have in common (
 Statistics are kept per TTL in a ring buffer; the window reads immutable snapshots every 700 ms and redraws a
 graph only when its data changed. Every round is a full traceroute, so a hop whose responding address changes is a
 reroute, and a path that grows or shrinks is seen within a round. MOS is a simplified ITU-T G.107 E-model from the
-destination's latency, jitter and loss. IPv4 only.
+destination's latency, jitter and loss. IPv4 and IPv6: over IPv6 the hop limit takes the TTL's place, and Windows
+sends through `Icmp6SendEcho2`.
 
 ## Building and development
 

@@ -55,6 +55,9 @@ site-packages enabled; `py -3.12` matches the release build). Linux needs
   2 h behind, in one IMMEDIATE transaction so two programs never roll an hour twice; an older file is backfilled in
   batches with the cap and the minutes' age clean-up held meanwhile. Ranges of `HOURS_FROM_S` (25 days) or more read
   hours, then the minutes after the mark. `SELECT min(x), max(x)` in one statement scans; use two.
+- `pingerplot/inet.py`: IPv4/IPv6 helpers. `family()`/`is_v6()` read the address text (a colon), never DNS;
+  `show()` is the one written form (compressed, lower case, zone kept); `sockaddr()` builds the tuple with the scope
+  id (Python takes the scope from the tuple, not the text); `typed_ipv6()` is shared by the Add box and headless.
 - `pingerplot/model.py`: `Hop` (ring buffer of `Sample`s, statistics), `HopView` (immutable snapshot for the UI),
   `mos()`, `csv_safe()`, `hop_from_session()` (the one session-hop parser), `draw_version()`.
 - `pingerplot/icmp.py`: the Windows backend (`IcmpSendEcho`, `IcmpSendEcho2Ex` for a source address) and the
@@ -156,6 +159,13 @@ site-packages enabled; `py -3.12` matches the release build). Linux needs
 - **Source IP** is checked up front in every mode (`tcpudp.source_problem()`); TCP/UDP probes bind strictly when
   the user chose the address and report `ERROR_INVALID_NETNAME` (1214) per probe if it goes away, like the Windows
   ICMP API does. An auto-detected source falls back as before.
+- **IPv6.** Windows: `Icmp6CreateFile`/`Icmp6SendEcho2`/`Icmp6ParseReplies`; `IPV6_ADDRESS_EX` is **packed** (address
+  at offset 6, Status at 28, checked against Windows' raw reply bytes for ::1). POSIX: `SOCK_DGRAM`/`IPPROTO_ICMPV6`,
+  `IPV6_RECVERR`, offender as a `sockaddr_in6` in the error queue. `ADMIN_PROHIBITED` = 11100 is ours (11019 is
+  ipexport.h's `IP_ADDR_DELETED`). The family is chosen once per run (`ip_version`; Auto = the first
+  `getaddrinfo(AF_UNSPEC)` result, no `AI_ADDRCONFIG`); a typed address ignores the setting. Full TCP/UDP traces
+  refuse IPv6 (the capture is IPv4's). ICMP payload cap over IPv6 is 1452 (`size_note`). Never verified on a real
+  multi-hop IPv6 path.
 - **One SYN per TCP probe** (`tcpudp._one_syn`): `SIO_TCP_INITIAL_RTO` (ctypes `WSAIoctl`, before `connect()`) with
   `MaxSynRetransmissions` = 0xFE (no resends) and `Rtt` = the probe timeout. Without it Windows resends the SYN at
   +1 s and retries a refusal twice (~2 s), so loss read as ~1,000 ms samples and a closed port took 2 s. With it a

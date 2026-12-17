@@ -38,6 +38,17 @@ All notable changes to PingerPlot are recorded here. The format follows
 - **Time nothing was monitoring** is shaded on the History chart (between
   runs, before the first, after the last), and the line no longer joins across
   it.
+- **IPv6.** A target can be an IPv6 address, or a name probed over IPv6. ICMP
+  traces every hop: on Windows through the IP Helper API's IPv6 calls, with no
+  administrator rights; on Linux and macOS through unprivileged ICMPv6 sockets
+  (the same `ping_group_range` setting). TCP checks the destination only. The
+  Add box takes an IPv6 address bare, in brackets with a port, or in a web
+  address. Tested live against `::1` only: a real multi-hop IPv6 path hasn't
+  been checked yet.
+- **IP version**, a per-target setting (Settings → Probing; `ip_version` in the
+  headless config): Auto, IPv4 or IPv6. Auto probes the address this computer
+  would try first for the name. An address typed as the target is probed as
+  typed.
 - **Hourly summaries**: a new table rolled up from the minute summaries, kept
   10 years by default (Settings → Recording, "Keep hourly summaries for
   (days)"; `hour_days` in a headless config). A history from 1.8 or earlier is
@@ -46,6 +57,12 @@ All notable changes to PingerPlot are recorded here. The format follows
 
 ### Fixed
 
+- **A name with both kinds of address was measured over IPv4 while this
+  computer used IPv6.** Names were looked up for IPv4 only, and Windows prefers
+  IPv6 when it has it, so the traffic you were diagnosing could take a path
+  PingerPlot never measured.
+- **On Linux and macOS, "administratively prohibited" read as "host
+  unreachable".** A firewall's refusal now says what it is.
 - **In TCP mode, path loss read as latency.** Windows resends an unanswered
   SYN after about a second, and a handshake that completed on the resend was
   timed from the first: lost probes showed as samples of about 1,000 ms. On
@@ -68,6 +85,11 @@ All notable changes to PingerPlot are recorded here. The format follows
 
 ### Changed
 
+- **Full TCP and UDP traces stay on IPv4.** Their capture is IPv4's. An IPv6
+  target in those modes is refused with the reason; a name set to Auto that
+  also has an IPv4 address is probed there, and Events says so.
+- **Tables, reports and file names make room for IPv6 addresses**, up to 39
+  characters; IPv4 output is unchanged.
 - **TCP mode keeps the reply timeout you set.** It was raised to at least
   3000 ms because Windows took about 2 s to report a closed port, so a round
   with a silent hop took 3 s and "probe every 1 s" ran every 3 s. With one SYN
