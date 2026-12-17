@@ -134,8 +134,8 @@ CI starts the app on Ubuntu on every push: the window's self-test, a probe of lo
 
 1. Type a host name or IP address in the box at the top left (your gateway, `8.8.8.8`, a server you care about)
    and press **Add**. Add as many as you like; each gets a card. A pasted web address or `example.net:443` is
-   cut down to the host, in lower case. An IPv6 address works too: bare, in brackets with a port
-   (`[2001:db8::1]:443`) or in a web address. Text that can't be a host is refused in red under the box, with the
+   cut down to the host, in lower case. An IPv6 address works too ([experimental](#ipv6-experimental)): bare, in
+   brackets with a port (`[2001:db8::1]:443`) or in a web address. Text that can't be a host is refused in red under the box, with the
    reason. A name already in the list selects its card.
 2. Click a card to see that target: its status and MOS, then four views.
    - **Hops**: the table (address, hostname, location, network, loss, sent, last, average, median, 95th
@@ -294,7 +294,7 @@ ICMP goes through the Windows IP Helper API (`IcmpSendEcho`, and `Icmp6SendEcho2
 
 Without admin, a full TCP/UDP traceroute is refused with a message rather than showing misleading all-timeout hops.
 Its capture reads IPv4 only, so an IPv6 target in those modes is refused too, with the reason; a name set to Auto
-(see [IPv6](#ipv6)) that also has an IPv4 address is probed over IPv4 instead, and Events says so.
+(see [IPv6](#ipv6-experimental)) that also has an IPv4 address is probed over IPv4 instead, and Events says so.
 Every probe goes to the port you set, TCP and UDP alike, so the trace follows the path that port's traffic takes.
 An *open* UDP port stays silent and reads as a timeout, so prefer TCP for a definitive "the service is up".
 
@@ -342,7 +342,12 @@ route. A silent fallback is the dangerous outcome: the numbers look fine and des
 Both are recorded in the status line, the report header, the CSV export header and the saved session: a marked or
 pinned run measured something different from a plain one.
 
-### IPv6
+### IPv6 (experimental)
+
+**Experimental in 1.9.0.** The IPv6 code has been tested against this computer's own address and against
+fakes, not yet across real routers (see the status at the end of this section). Each run over IPv6 says so once in
+Events. If a trace looks wrong, compare it with `tracert -6` (`traceroute -6` on Linux and macOS) and please
+[open an issue](https://github.com/jamesccupps/PingerPlot/issues).
 
 **IP version** (Settings → Probing) chooses which of a host name's addresses to probe. **Auto** takes the first
 address the system's resolver gives, in the order it prefers them (RFC 6724), which is the one other programs try
@@ -530,7 +535,7 @@ Targets in one config share probes of the hops they have in common, as in the wi
 `defaults` or a target turns it off. The window and a runner on the same PC don't share with each other.
 
 `"ip_version"` (`"auto"`, `"ipv4"` or `"ipv6"`) in `defaults` or a target picks which of a name's addresses to
-probe, as in [IPv6](#ipv6). An IPv6 target may be written bare or in brackets.
+probe, as in [IPv6](#ipv6-experimental). An IPv6 target may be written bare or in brackets.
 
 A target whose name doesn't resolve at start, the normal case for a task that runs at boot before DNS is up, is
 **restarted automatically**, the delay backing off from 30 s to 5 minutes while it keeps failing. Restarts are

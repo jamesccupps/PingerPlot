@@ -38,13 +38,13 @@ All notable changes to PingerPlot are recorded here. The format follows
 - **Time nothing was monitoring** is shaded on the History chart (between
   runs, before the first, after the last), and the line no longer joins across
   it.
-- **IPv6.** A target can be an IPv6 address, or a name probed over IPv6. ICMP
+- **IPv6, experimental.** A target can be an IPv6 address, or a name probed over IPv6. ICMP
   traces every hop: on Windows through the IP Helper API's IPv6 calls, with no
   administrator rights; on Linux and macOS through unprivileged ICMPv6 sockets
   (the same `ping_group_range` setting). TCP checks the destination only. The
   Add box takes an IPv6 address bare, in brackets with a port, or in a web
   address. Tested live against `::1` only: a real multi-hop IPv6 path hasn't
-  been checked yet.
+  been checked yet, and each run over IPv6 says so in Events.
 - **IP version**, a per-target setting (Settings → Probing; `ip_version` in the
   headless config): Auto, IPv4 or IPv6. Auto probes the address this computer
   would try first for the name. An address typed as the target is probed as

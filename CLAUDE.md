@@ -165,7 +165,8 @@ site-packages enabled; `py -3.12` matches the release build). Linux needs
   ipexport.h's `IP_ADDR_DELETED`). The family is chosen once per run (`ip_version`; Auto = the first
   `getaddrinfo(AF_UNSPEC)` result, no `AI_ADDRCONFIG`); a typed address ignores the setting. Full TCP/UDP traces
   refuse IPv6 (the capture is IPv4's). ICMP payload cap over IPv6 is 1452 (`size_note`). Never verified on a real
-  multi-hop IPv6 path.
+  multi-hop IPv6 path, so it ships experimental (`monitor.V6_EXPERIMENTAL`, once a run in Events): drop that once a
+  real path has been traced.
 - **One SYN per TCP probe** (`tcpudp._one_syn`): `SIO_TCP_INITIAL_RTO` (ctypes `WSAIoctl`, before `connect()`) with
   `MaxSynRetransmissions` = 0xFE (no resends) and `Rtt` = the probe timeout. Without it Windows resends the SYN at
   +1 s and retries a refusal twice (~2 s), so loss read as ~1,000 ms samples and a closed port took 2 s. With it a
