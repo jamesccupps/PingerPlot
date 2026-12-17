@@ -77,6 +77,9 @@ _LIMITS = {"probe_days": (1, 365), "summary_days": (1, 3650), "hour_days": (1, 3
 _BATCH = 2000             # items per transaction at most
 _BUSY_S = 10.0            # how long a statement waits for the other program's lock
 _SET_UP_PAUSE_S = 0.05    # between tries at setting up a file another connection is busy with
+# close() and flush() wait this much longer than a statement may wait for a
+# lock: for the last batch after a wait that took all of _BUSY_S.
+_LAST_BATCH_S = 5.0
 _RETRY_S = 1.0            # a batch whose transaction couldn't begin is tried again after
 _KEEP_MINUTES = 60        # minute summaries held in memory while writes fail
 _MAX_NAMES = 10_000       # router names held while the file can't be written
@@ -476,22 +479,31 @@ class Recorder:
             self._thread.start()
         return self
 
-    def close(self, timeout: float = 10.0) -> None:
-        """Write everything queued, the open minutes included, then stop."""
+    def close(self, timeout: Optional[float] = None) -> None:
+        """Write everything queued, the open minutes included, then stop.
+
+        By default it waits long enough for a write that has to wait out the
+        other program's lock (_BUSY_S) and then do the last batch. It waited
+        10 s, as long as that wait alone: a writer that got the file at 9 s
+        was cut off, and the window, exiting, lost its last minutes. SQLite
+        on Windows sometimes takes 10 s over a statement or a close that
+        nothing else is holding up (seen on the development PC, with one
+        connection and no PingerPlot code), and the tests then read the file
+        before the writer was done (the 2026-12 flakes)."""
         if self._thread is None or self._closed:
             return
         self._closed = True
         self._q.put(("close",))
-        self._thread.join(timeout)
+        self._thread.join(_BUSY_S + _LAST_BATCH_S if timeout is None else timeout)
 
-    def flush(self, timeout: float = 10.0) -> bool:
+    def flush(self, timeout: Optional[float] = None) -> bool:
         """Wait until everything queued so far is on disk (for tests and for
-        reads that must see the latest data)."""
+        reads that must see the latest data), by default as long as close()."""
         if self._thread is None or self._closed:
             return False
         done = threading.Event()
         self._q.put(("flush", done))
-        return done.wait(timeout)
+        return done.wait(_BUSY_S + _LAST_BATCH_S if timeout is None else timeout)
 
     def save_now(self, timeout: float = 2.0) -> bool:
         """Put everything measured so far on disk, the minute in progress

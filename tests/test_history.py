@@ -2,6 +2,7 @@
 the disk or the file misbehaves."""
 import sqlite3
 import sys
+import threading
 import time
 
 import pytest
@@ -1187,6 +1188,30 @@ def test_a_read_only_file_is_left_alone_and_recording_comes_back(tmp_path, monke
     rec.event(None, T0 + 1, "info", "recorded after")
     rec.close()
     assert [e["text"] for e in Reader(tmp_path).events()] == ["recorded before", "recorded after"]
+
+
+def test_close_and_flush_wait_longer_than_a_statement_waits_for_a_lock(tmp_path, monkeypatch):
+    """Both waited 10 s, as long as a statement waits for the other
+    program's lock (_BUSY_S): a write that got the file at the end of that
+    wait was cut off, and a window exiting lost its last minutes. SQLite on
+    Windows also sometimes takes 10 s over a statement or a close by itself,
+    and the tests then read the file before the writer was done."""
+    waits = []
+
+    class Event(threading.Event):
+        def wait(self, timeout=None):
+            waits.append(("flush", timeout))
+            return super().wait(timeout)
+    rec = _rec(tmp_path)
+    # The recorder's own name for the module: threading.Event itself is what
+    # every Thread waits on as it starts.
+    monkeypatch.setattr(history, "threading", type("T", (), {"Event": Event}))
+    real_join = rec._thread.join
+    rec._thread.join = lambda timeout=None: (waits.append(("close", timeout)), real_join(timeout))[1]
+    assert rec.flush()
+    rec.close()
+    assert [kind for kind, _t in waits] == ["flush", "close"]
+    assert all(t > history._BUSY_S + 1 for _k, t in waits), waits
 
 
 def test_a_file_the_other_program_is_creating_is_waited_for(tmp_path, monkeypatch):
