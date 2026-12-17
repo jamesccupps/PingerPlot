@@ -129,8 +129,9 @@ def test_the_page_knows_when_nothing_was_monitoring(page, app):
     no run's, and the pointer there says so rather than read out a point."""
     ((start, end),) = page.data["monitored"]
     assert page.data["since"] < start < end <= page.data["until"]
-    page.canvas.configure(width=900)
-    app.root.update()
+    # The test root is never shown: on X11 the canvas would report 1 x 1,
+    # and the pointer would be off the chart wherever it went.
+    page.canvas.winfo_width, page.canvas.winfo_height = (lambda: 900), (lambda: 300)
 
     def hover(x):
         page._hover(type("E", (), {"x": x, "y": 100})())
