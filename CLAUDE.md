@@ -108,7 +108,7 @@ site-packages enabled; `py -3.12` matches the release build). Linux needs
   `test_update.ps1` (+ `update_test_helper.py`).
 - `scripts/demo.py`: the real engine and window against simulated paths (RFC 5737 addresses); the README and site
   pictures come from `--shots site/images`. `scripts/make_social_preview.py` (Pillow, dev only). `site/`: the
-  GitHub Pages page (`.github/workflows/pages.yml`).
+  GitHub Pages page (`.github/workflows/pages.yml`); `site/privacy/index.html`, the privacy policy.
 - Data (never in the repo): `%APPDATA%\PingerPlot\` (`settings.json`, `update.log`; XDG config dir elsewhere), or
   beside the exe for a portable copy (`portable.txt` there), or `PINGERPLOT_DATA_DIR`. Probe CSVs wherever the
   user puts them, a path that isn't absolute under `settings.log_dir()`; sessions wherever the user puts them.
@@ -373,6 +373,10 @@ from each GitHub release (checked every 4 hours), so a release needs no Scoop wo
 
 - The repository's description, topics, the Pages source (GitHub Actions) and the social preview
   (`site/images/social-preview.png`) are set by hand in Settings.
+- **`site/privacy/`** (2026-12-31) is the privacy policy, the `PrivacyUrl` in the winget manifest (a winget moderator
+  asked for one, policy 1.5.1): never move it. It says what the app connects to and what each request carries, what a
+  webhook alert carries and how its address is stored, each data file and how long it lasts, and the site's
+  analytics. A change to any of those changes the page and its date in the same commit.
 - `gh` isn't installed. Read GitHub through the public API (`curl https://api.github.com/repos/jamesccupps/PingerPlot/...`);
   Actions job logs need a signed-in browser, so make CI failures visible through test results instead.
 - The repository's About text, topics and settings are edited in the built-in browser pane, where the user has signed

@@ -474,6 +474,10 @@ Plus the webhook address, if you set one. The history stays on this computer. It
 PC anywhere. **⋯ → Report a
 problem…** opens a GitHub issue form with the version filled in, which you edit and send yourself.
 
+The [privacy policy](https://jamesccupps.github.io/PingerPlot/privacy/) has the details: what each of these is sent,
+what a webhook alert carries and how its address is stored, what's kept on this computer and for how long, and how
+to turn off or delete each part.
+
 ## Where it keeps things
 
 - `%APPDATA%\PingerPlot\` holds `settings.json` (your targets, each with its settings, and the app's options),

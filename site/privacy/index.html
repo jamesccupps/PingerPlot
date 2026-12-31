@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy policy: PingerPlot</title>
+<meta name="description" content="What PingerPlot sends and where it goes, what it keeps on your computer, and how to turn each part off or delete it.">
+<meta name="theme-color" content="#10302a">
+<link rel="canonical" href="https://jamesccupps.github.io/PingerPlot/privacy/">
+<meta property="og:type" content="website">
+<meta property="og:site_name" content="James Cupps">
+<meta property="og:title" content="PingerPlot privacy policy">
+<meta property="og:description" content="What PingerPlot sends and where it goes, what it keeps on your computer, and how to turn each part off or delete it.">
+<meta property="og:url" content="https://jamesccupps.github.io/PingerPlot/privacy/">
+<meta property="og:image" content="https://jamesccupps.github.io/PingerPlot/images/social-preview.png">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="640">
+<meta property="og:image:alt" content="PingerPlot: see where on the path a connection goes wrong">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" href="../images/icon.png">
+<link rel="apple-touch-icon" href="../images/icon.png">
+<meta name="color-scheme" content="light dark">
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "BreadcrumbList",
+  "itemListElement": [
+    { "@type": "ListItem", "position": 1, "name": "James Cupps", "item": "https://jamesccupps.github.io/" },
+    { "@type": "ListItem", "position": 2, "name": "PingerPlot", "item": "https://jamesccupps.github.io/PingerPlot/" },
+    { "@type": "ListItem", "position": 3, "name": "Privacy policy", "item": "https://jamesccupps.github.io/PingerPlot/privacy/" }
+  ]
+}
+</script>
+<style>
+  :root {
+    --bg: #f5f8f7; --panel: #ffffff; --text: #1a2422; --muted: #56645f; --line: #dbe4e1;
+    --accent: #0f7a52; --code: #ecf2f0; --hero: linear-gradient(160deg, #10302a 0%, #0d1214 100%);
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #101413; --panel: #191f1d; --text: #e5ebe9; --muted: #98a6a1; --line: #29312e; --accent: #5fd59a; --code: #212a27; }
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.55 "Segoe UI", system-ui, -apple-system, Ubuntu, "DejaVu Sans", sans-serif; }
+  a { color: var(--accent); }
+  code { background: var(--code); border-radius: 4px; padding: 1px 5px; font: 14px Consolas, "DejaVu Sans Mono", monospace; overflow-wrap: anywhere; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 20px; }
+  header.hero { background: var(--hero); color: #fff; padding: 28px 0 40px; }
+  .crumbs { font-size: 14px; color: #b0d6c8; margin: 0 0 22px; }
+  .crumbs a { color: #d9f0e6; }
+  .crumbs span[aria-hidden] { margin: 0 6px; }
+  .brand { display: flex; align-items: center; gap: 16px; }
+  .brand img { width: 56px; height: 56px; }
+  .brand h1 { margin: 0; font-size: 38px; font-weight: 600; letter-spacing: -0.5px; line-height: 1.1; }
+  .tagline { font-size: 20px; margin: 16px 0 22px; max-width: 760px; }
+  .date { font-size: 15px; color: #b0d6c8; margin: 0 0 22px; }
+  .actions { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+  .btn { display: inline-flex; align-items: center; gap: 10px; padding: 12px 22px; border-radius: 8px; font-weight: 600;
+         text-decoration: none; background: #fff; color: #10302a; font-size: 17px; }
+  .btn:hover { background: #e3f4ec; }
+  .btn.ghost { background: transparent; color: #fff; border: 1px solid rgba(255,255,255,.45); font-weight: 500; font-size: 15px; padding: 10px 16px; }
+  .btn.ghost:hover { background: rgba(255,255,255,.1); }
+  section { padding: 44px 0 8px; }
+  h2 { font-size: 26px; margin: 0 0 18px; }
+  h3 { font-size: 19px; margin: 26px 0 8px; }
+  .prose { max-width: 760px; }
+  .prose p, .prose li { color: var(--text); }
+  .prose ul, .prose ol { padding-left: 22px; }
+  .prose li + li { margin-top: 8px; }
+  .toc { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 16px 20px; margin-top: 36px; max-width: 760px; }
+  .toc h2 { font-size: 17px; margin: 0 0 8px; }
+  .toc ol { margin: 0; padding-left: 22px; columns: 2; column-gap: 32px; }
+  .toc li { break-inside: avoid; margin: 2px 0; }
+  .table { overflow-x: auto; margin: 18px 0; border: 1px solid var(--line); border-radius: 10px; background: var(--panel); }
+  table { border-collapse: collapse; width: 100%; min-width: 560px; font-size: 15px; }
+  th, td { text-align: left; vertical-align: top; padding: 11px 14px; }
+  tr + tr > *, tbody tr > * { border-top: 1px solid var(--line); }
+  thead th { color: var(--muted); font-size: 14px; font-weight: 600; }
+  tbody th { font-weight: 600; }
+  th small { color: var(--muted); font-weight: 400; }
+  tbody th code { white-space: nowrap; overflow-wrap: normal; }
+  .note { color: var(--muted); font-size: 14px; margin: 14px 0 0; }
+  .back { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 18px 20px; max-width: 760px; }
+  .back p { margin: 0; }
+  footer { color: var(--muted); font-size: 14px; padding: 40px 0 50px; border-top: 1px solid var(--line); margin-top: 44px; }
+  footer p { margin: 0 0 6px; }
+  @media (max-width: 600px) {
+    header.hero { padding: 22px 0 28px; }
+    .brand h1 { font-size: 30px; }
+    .brand img { width: 48px; height: 48px; }
+    .tagline { font-size: 18px; }
+    .toc ol { columns: 1; }
+    table { min-width: 0; }
+    thead { display: none; }
+    tbody tr, tbody th, tbody td { display: block; }
+    tbody tr > * { border-top: 0; padding-bottom: 0; }
+    tbody tr { padding-bottom: 12px; }
+    tbody tr + tr { border-top: 1px solid var(--line); }
+    tbody td::before { content: attr(data-label); display: block; color: var(--muted); font-size: 13px; }
+  }
+
+  /* More tools from James Cupps */
+  .jc-more-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  .jc-more-grid a { display: block; text-decoration: none; background: var(--panel, var(--card, transparent)); border: 1px solid var(--line, rgba(127,127,127,.3));
+                    border-radius: 10px; padding: 14px 16px; color: var(--text, inherit); }
+  .jc-more-grid a:hover { border-color: var(--accent, currentColor); }
+  .jc-more-grid b { display: block; color: var(--accent, inherit); }
+  .jc-more-grid span { color: var(--muted, inherit); font-size: 14px; }
+</style>
+</head>
+<body>
+<header class="hero">
+  <div class="wrap">
+    <nav class="crumbs" aria-label="Breadcrumb"><a href="https://jamesccupps.github.io/">James Cupps</a><span aria-hidden="true">›</span><a href="../">PingerPlot</a><span aria-hidden="true">›</span><span aria-current="page">Privacy policy</span></nav>
+    <div class="brand"><img width="56" height="56" src="../images/icon.png" alt=""><h1>Privacy policy</h1></div>
+    <p class="tagline">What PingerPlot sends and where it goes, what it keeps on your computer, and how to turn each part off.</p>
+    <p class="date">In effect from <time datetime="2026-12-31">December 31, 2026</time></p>
+    <div class="actions">
+      <a class="btn ghost" href="../">Back to PingerPlot</a>
+    </div>
+  </div>
+</header>
+
+<main class="wrap">
+  <nav class="toc" aria-labelledby="toc-title">
+    <h2 id="toc-title">On this page</h2>
+    <ol>
+      <li><a href="#summary">In short</a></li>
+      <li><a href="#connections">What the app connects to</a></li>
+      <li><a href="#webhook">Alerts sent to a webhook</a></li>
+      <li><a href="#retention">What's kept, and deleting it</a></li>
+      <li><a href="#controls">Your controls</a></li>
+      <li><a href="#website">This website and downloads</a></li>
+      <li><a href="#contact">Questions and changes</a></li>
+    </ol>
+  </nav>
+
+  <section id="summary" class="prose">
+    <h2>In short</h2>
+    <p>This policy covers PingerPlot (the Windows and Linux app, its headless runner and its one-shot reports) and this website. James Cupps makes both, as a free, open-source project.</p>
+    <ul>
+      <li>The app has no account, no ads, no analytics and no crash reporting. There's no server behind it, and <strong>it sends nothing to James Cupps</strong>.</li>
+      <li>Your targets, settings and history are files on your computer.</li>
+      <li>The app sends probes to the targets you add and the routers on the way to them, and connects to your DNS server, a router-location service, GitHub for updates, and a webhook <strong>only if you set one up</strong>.</li>
+      <li>Nothing is sold, or shared for advertising.</li>
+    </ul>
+  </section>
+
+  <section id="connections" class="prose">
+    <h2>What the app connects to</h2>
+    <p>Anything you connect to over the internet sees your IP address and the time. Beyond that, this is what the app sends. Apart from a webhook address you enter, none of it identifies you: not your name, your email address, your computer's name or an ID for your copy of the app.</p>
+    <div class="table">
+      <table>
+        <thead><tr><th scope="col">Where</th><th scope="col">When</th><th scope="col">What it's sent</th></tr></thead>
+        <tbody>
+          <tr>
+            <th scope="row">Your targets, and the routers on the way to them</th>
+            <td data-label="When">Every round while a target runs, at the interval you set (2.5 seconds unless you change it)</td>
+            <td data-label="What it's sent">Probes, as <code>ping</code> and <code>tracert</code> send them: an ICMP echo request (its data is the text <code>PingerPlot probe</code>, repeated to the packet size you set), or a TCP connection request or UDP packet to the port you set. Each router on the path sees the probes that reach it. Hops that several of your targets share are probed once for all of them.</td>
+          </tr>
+          <tr>
+            <th scope="row">Your DNS server</th>
+            <td data-label="When">When a target starts and every 5 minutes for a target you gave by name; for each new router, while <strong>Look up hostnames</strong> is on</td>
+            <td data-label="What it's sent">The target's name, to find its address, and each router's address, to find its name: ordinary lookups through your computer's own DNS settings.</td>
+          </tr>
+          <tr>
+            <th scope="row">ipwho.is<br><small>a free service of ipwhois.io</small></th>
+            <td data-label="When">While <strong>Look up where routers are</strong> is on (it is by default): once a month for each public router, at most 500 a day. When it's off, only while the <strong>Map</strong> is on screen.</td>
+            <td data-label="What it's sent">One public router's address per request (IPv4 or IPv6), the destination's included, over an encrypted connection (HTTPS). It never asks about a private, LAN, carrier-NAT or link-local address. It gets back where the router is and whose network it's on.</td>
+          </tr>
+          <tr>
+            <th scope="row">GitHub<br><small>github.com</small></th>
+            <td data-label="When">A few seconds after the app starts and once a day while it runs (installed, portable and pipx copies, never a copy run from a git checkout), when you click <strong>Check for updates</strong>, and when you click <strong>Install</strong></td>
+            <td data-label="What it's sent">A request for the latest release's <code>latest.json</code>, which carries the app's version in its User-Agent, then the download if you install it. A pipx copy downloads nothing: it tells you to run <code>pipx reinstall pingerplot</code>.</td>
+          </tr>
+          <tr>
+            <th scope="row">Your webhook</th>
+            <td data-label="When">Only if you enter a webhook address: when an alert on the destination is raised or clears, as a reminder if you turn reminders on, and when you click <strong>Send test</strong></td>
+            <td data-label="What it's sent">The alert. See <a href="#webhook">Alerts sent to a webhook</a>.</td>
+          </tr>
+          <tr>
+            <th scope="row">GitHub issues, in your browser</th>
+            <td data-label="When">Only when you choose <strong>⋯ → Report a problem…</strong></td>
+            <td data-label="What it's sent">The app opens GitHub's issue form in your browser with its version filled in. Nothing is sent until you submit the form yourself.</td>
+          </tr>
+        </tbody>
+      </table>
+    </div>
+    <p>ipwho.is handles the addresses it's asked about under the <a href="https://ipwhois.io/privacy">ipwhois.io privacy policy</a>; GitHub handles requests under the <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">GitHub privacy statement</a>. A router's city is also read from its name when the name spells one out (<code>chcgil</code>, <code>dfw01</code>), which sends nothing. <strong>Copy report</strong> puts its text on your clipboard and nowhere else, and the app's notifications and sounds stay on your computer.</p>
+  </section>
+
+  <section id="webhook" class="prose">
+    <h2>Alerts sent to a webhook</h2>
+    <p>A webhook is off until you enter its address in Settings (or in a headless config). Your computer then sends each alert straight to that address. In the generic JSON format, an alert contains:</p>
+    <ul>
+      <li>the app's name, and what happened: an alert raised, cleared, still raised, or a test</li>
+      <li>the target as you entered it, and its IP address</li>
+      <li>the alert's text, which can name routers on the path by address or name, and the places they're in</li>
+      <li>the time, and for an alert, where on the path the trouble starts: the place, its hop numbers, the delay added there and the loss</li>
+    </ul>
+    <p>The ntfy, Slack, Microsoft Teams and Discord formats send a title with the target and the alert's text. The README lists every field.</p>
+    <p>The service you choose handles the alert under its own privacy policy:</p>
+    <ul>
+      <li><strong>ntfy</strong>: <a href="https://docs.ntfy.sh/privacy/">privacy policy</a>. Anyone who knows a topic's name can read its alerts, unless the topic is protected, so choose a name nobody would guess. If you use a server of your own, the alerts go there instead.</li>
+      <li><strong>Slack</strong>: <a href="https://slack.com/trust/privacy/privacy-policy">privacy policy</a>. Everyone who can read the channel sees the alerts.</li>
+      <li><strong>Microsoft Teams</strong>: <a href="https://www.microsoft.com/en-us/privacy/privacystatement">privacy statement</a>. Everyone who can read the channel sees the alerts.</li>
+      <li><strong>Discord</strong>: <a href="https://discord.com/privacy">privacy policy</a>. Everyone who can read the channel sees the alerts.</li>
+      <li><strong>Any other address</strong>: whoever runs the server you enter.</li>
+    </ul>
+    <p>A webhook address can work as a password: whoever has it can post to your channel.</p>
+    <ul>
+      <li>It's stored in <code>settings.json</code> (or your headless config) on your computer. It isn't encrypted, so anyone who can open your files can read it. On Linux and macOS the settings folder is readable only by you.</li>
+      <li>It's sent only to itself. Use an address that starts with <code>https://</code>: the app also accepts <code>http://</code>, for servers on your own network, and that isn't encrypted.</li>
+      <li>It stays out of everything else: the history records only whether a webhook was set, saved sessions leave it out, and the error log names only its host.</li>
+      <li>To remove it, clear the <strong>Webhook</strong> box. To make it useless wherever it is, also delete the webhook or topic at the service.</li>
+    </ul>
+    <p>The app never asks for a password or an account of any kind.</p>
+  </section>
+
+  <section id="retention" class="prose">
+    <h2>What's kept, and deleting it</h2>
+    <p>The app keeps these files in <code>%APPDATA%\PingerPlot</code> (on Linux and macOS, <code>~/.config/PingerPlot</code>), or beside the program for the portable copy. <strong>Settings → Recording → Open folder</strong> opens the history's folder.</p>
+    <div class="table">
+      <table>
+        <thead><tr><th scope="col">File</th><th scope="col">What's in it</th><th scope="col">How long</th></tr></thead>
+        <tbody>
+          <tr><th scope="row"><code>settings.json</code></th><td data-label="What's in it">Your targets, their labels and settings, any webhook address, and the app's options</td><td data-label="How long">Until you change them</td></tr>
+          <tr><th scope="row"><code>history\history.sqlite3</code></th><td data-label="What's in it">What was measured: each target and its address, the routers on its path (addresses and names), their round-trip times and losses, routes, alerts and other events</td><td data-label="How long">Every probe 7 days, minute summaries a year, hourly summaries 10 years, events and routes a year, and at most 1 GB, the oldest trimmed first. <strong>Settings → Recording</strong> changes each.</td></tr>
+          <tr><th scope="row"><code>lookups.json</code></th><td data-label="What's in it">Where each router looked up is, and whose network it's on</td><td data-label="How long">A month for each, then asked again</td></tr>
+          <tr><th scope="row"><code>error.log</code></th><td data-label="What's in it">Errors, and when the app started and quit. Web addresses in it are cut to their host.</td><td data-label="How long">256 KB, then one older file</td></tr>
+          <tr><th scope="row"><code>headless-error.log</code></th><td data-label="What's in it">Why the headless runner couldn't start, if it couldn't</td><td data-label="How long">Until you delete it</td></tr>
+          <tr><th scope="row"><code>update.log</code></th><td data-label="What's in it">The steps of the app's updates</td><td data-label="How long">Until you delete it</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <p>Probe logs, saved sessions, exports and reports go where you save them, and hold the same kind of measurements as the history. On Linux the app also puts its menu and sign-in entries in <code>~/.local/share/applications</code> and <code>~/.config/autostart</code> when you turn those on, and its icon in <code>~/.cache/PingerPlot</code>.</p>
+    <p>To delete the history, use <strong>Settings → Recording → Clear history…</strong>. To delete everything, quit the app and delete that folder. Uninstalling removes the program but leaves the folder, so that installing again finds your targets.</p>
+    <p>James Cupps holds no data from your copy of the app, so there's nothing to ask to see or delete. For what your DNS provider, ipwho.is, GitHub or a webhook service holds, ask them.</p>
+  </section>
+
+  <section id="controls" class="prose">
+    <h2>Your controls</h2>
+    <ul>
+      <li><strong>Probes</strong>: stop a target, or quit the app. <strong>Settings → Probing</strong> sets how often and how they're sent, and <strong>Destination only</strong> probes just the target, not the routers.</li>
+      <li><strong>Hostnames</strong>: <strong>Settings → Look up hostnames</strong>. It's on by default.</li>
+      <li><strong>Router locations</strong>: <strong>Settings → Look up where routers are</strong>. It's on by default. Off, only the Map asks, while it's on screen.</li>
+      <li><strong>The daily update check</strong>: <strong>Settings → Updates → Check for updates automatically</strong>. It's on by default.</li>
+      <li><strong>The webhook</strong>: off until you enter an address; clear the box to stop it.</li>
+      <li><strong>The history</strong>: <strong>Settings → Recording</strong>: <strong>Record history</strong> turns it off, and you choose what's recorded and how long it's kept.</li>
+      <li><strong>Reporting a problem</strong>: <strong>⋯ → Report a problem…</strong> opens a GitHub issue form in your browser. Nothing is sent until you submit it. Issues are public, so check a log or a report for addresses you'd rather not share before you attach it.</li>
+    </ul>
+  </section>
+
+  <section id="website" class="prose">
+    <h2>This website and downloads</h2>
+    <ul>
+      <li><strong>GitHub</strong> hosts this website and the downloads. It logs visitors' IP addresses for security, and handles them under its <a href="https://docs.github.com/en/site-policy/privacy-policies/github-general-privacy-statement">privacy statement</a>. The front page also asks GitHub for the latest version number. What James Cupps sees there is totals, such as how many times each file was downloaded.</li>
+      <li><strong>Cloudflare Web Analytics</strong> counts visits to these pages. It sets no cookies. It's sent the page's address, the page you came from and how fast the page loaded, and James Cupps sees totals, not individual visitors. <a href="https://www.cloudflare.com/privacypolicy/">Cloudflare's privacy policy</a> applies. The app itself doesn't use it.</li>
+      <li><strong>PyPI</strong>, the Python package site, serves the Linux install (<code>pipx install pingerplot</code>), and <strong>Scoop</strong> and <strong>winget</strong> download the Windows release from GitHub, each under its own terms.</li>
+    </ul>
+  </section>
+
+  <section id="contact" class="prose">
+    <h2>Questions and changes</h2>
+    <p>Ask a question in a <a href="https://github.com/jamesccupps/PingerPlot/issues">GitHub issue</a>, which is public. For anything private, use the repository's <a href="https://github.com/jamesccupps/PingerPlot/security/advisories/new">private report form</a>, which only the maintainer sees.</p>
+    <p>If the app starts sending or keeping something new, this page changes with it, along with the date at the top. Every earlier version is in <a href="https://github.com/jamesccupps/PingerPlot/commits/main/site/privacy/index.html">the page's history on GitHub</a>, and the app's source code is there to check it against.</p>
+  </section>
+
+  <section class="prose">
+    <div class="back">
+      <p><a href="../">Back to PingerPlot</a>, or read <a href="https://github.com/jamesccupps/PingerPlot#updates-and-privacy">Updates and privacy</a> in the README.</p>
+    </div>
+  </section>
+
+  <section aria-labelledby="jc-more">
+    <h2 id="jc-more">More tools from James Cupps</h2>
+    <div class="jc-more-grid">
+      <a href="https://jamesccupps.github.io/NetSentinel/"><b>NetSentinel</b><span>Network monitor and intrusion detection for Windows</span></a>
+      <a href="https://jamesccupps.github.io/IDS-Pi/"><b>IDS-Pi</b><span>Home-network intrusion detection on a Raspberry Pi 5</span></a>
+      <a href="https://jamesccupps.github.io/HVAC-Network-Scanner/"><b>HVAC Network Scanner</b><span>Find and identify every device on a building automation network</span></a>
+      <a href="https://jamesccupps.github.io/Light-Beam/"><b>Light Beam</b><span>A self-hosted messenger for your own devices</span></a>
+      <a href="https://jamesccupps.github.io/HW-Blackbox/"><b>HW Blackbox</b><span>Why did the PC switch off? A black box for Windows</span></a>
+      <a href="https://jamesccupps.github.io/Driftwatch/"><b>Driftwatch</b><span>What did your AI agent change without saying?</span></a>
+      <a href="https://jamesccupps.github.io/"><b>Everything else</b><span>Every project, on one page</span></a>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <p>PingerPlot is free and open source under the MIT license, made by <a href="https://jamesccupps.github.io/">James Cupps</a>. <a href="https://github.com/jamesccupps/PingerPlot">github.com/jamesccupps/PingerPlot</a></p>
+    <p>A read-only diagnostic: it sends probes and reads replies, and never changes anything on the network.</p>
+  </div>
+</footer>
+<!-- Cloudflare Web Analytics --><script type='module' src='https://static.cloudflareinsights.com/beacon.min.js' data-cf-beacon='{"token": "f6ece1ad4b974c3dab36135a09e60ca4"}'></script><!-- End Cloudflare Web Analytics -->
+</body>
+</html>
